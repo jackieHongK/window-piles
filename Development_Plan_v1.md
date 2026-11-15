@@ -803,10 +803,11 @@ WindowPiles/
 - **키컬러:** Nocellara Green #5C7A20(92,122,32). 시칠리아 노첼라라 올리브의 초록을 흰 바탕 4.9:1로 진하게 했다. 포커스 링, 메모 체크, Sideck 착지 표시에 쓴다(`theme.h`).
 - **바꾼 것:** 앱에 보이는 이름 전부(트레이 툴팁, `Olive Deck 종료`, 창 캡션, 파일 속성의 회사·제품 이름, 클립보드 이미지 파일 이름), 워드마크(`olive deck`, 같은 사양으로 다시 외곽선), 새 설치의 메모 폴더(`문서\Olive Deck 메모`. 기존 사용자는 `organizer.ini`에 저장된 폴더를 그대로 쓴다), README·배포 안내, 언박싱 페이지와 Blender 스크립트의 품명(Sideck Tray, 품번 SD-TR-WN), 데모 영상 소스.
 - **그대로 둔 것:** Sideck 기본 재질은 월넛이다. 올리브우드, 올리브 색, 올리브 열매 사진 재질을 만들어 봤지만 과하다는 판단으로 모두 뺐다. 슬로건 "Tasks stack up, but never overflow."와 파일·경로 이름(`WindowPiles.exe` 등)도 그대로다.
-- **남은 일:** 앱 아이콘(아직 월넛 타일), 상표 검토(KIPRIS 9·42류, 특히 '올리브' 계열), 도메인, Store 이름 예약.
+- **남은 일:** 상표 검토(KIPRIS 9·42류, 특히 '올리브' 계열), 도메인, Store 이름 예약.
 
 ### 7.19 2026-11-15 가장자리 정리대 이름: Sideck
 
 - **결정:** 화면 끝 정리대(코드의 `Organizer`)의 이름은 **Sideck**(사이덱)이다. side + deck을 붙인 말로, 제품 이름 Olive Deck의 'deck'을 잇는다. 회사 Olive Works → 제품 Olive Deck → 정리대 Sideck 순서다.
 - **바꾼 것:** 앱에 보이던 정리대의 옛 이름을 모두 Sideck으로 바꿨다(메뉴, 사용법 창, 빈 메모 목록 안내, 창 캡션 `Sideck`·`Sideck 트레이`·`Sideck 메모 플래그` 등). 정리대 로고 줄에 새긴 워드마크는 `olive deck` 대신 `sideck`이다(`si` 380 + `deck` 760, 같은 사양으로 외곽선, `assets/brand/sideck.svg`). 언박싱 페이지와 Blender 스크립트의 품명은 Sideck Tray, 품번은 SD-TR-WN이다. 코드의 클래스·파일 이름(`Organizer`, `organizer.ini`)은 그대로 둔다.
+- **앱 아이콘(2026-11-15):** Sideck이 일하는 모습으로 바꿨다. 종이색 타일(바탕화면)의 오른쪽 끝에 월넛 Sideck이 붙어 있고, 책갈피 손잡이가 바탕화면 쪽으로 나와 있으며, 그 안에 더미 카드가 세로로 쌓인다. 맨 위 카드는 Nocellara Green이다. 32px 이하에서는 카드 2장과 손잡이만 그린다(`app_icon.cpp`).
 - **상표 확인(2026-11-15, 철자 검색만):** KIPRIS 국내·해외와 USPTO에 SIDECK·SIDEDECK·SYDECK와 같은 상표는 없다. 다만 국내 20류(가구)에 발음이 같은 'S SYDEK'(사이덱)이 등록되어 있어, 실물 트레이를 20류로 출원하려면 변리사 검토가 필요하다. 9·42류에는 SIDEKICK 계열이 많다.

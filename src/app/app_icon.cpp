@@ -11,68 +11,7 @@ namespace wp {
 
 namespace {
 
-// Geometry on a 64-unit grid (scaled to the icon size).
-constexpr float kRimY = 20, kLeft = 14, kRight = 50, kBottom = 49, kCorner = 7;
-
-struct Pt {
-    float x, y;
-};
-
-// The tray's U: left wall down, rounded corner, bottom, rounded corner, right wall up (open top).
-std::vector<Pt> TrayPath() {
-    std::vector<Pt> p;
-    p.push_back({kLeft, kRimY});
-    const int n = 8;
-    for (int i = 0; i <= n; ++i) {  // bottom-left corner, center (21, 42)
-        float a = 3.14159265f * (1.0f - 0.5f * i / n);
-        p.push_back({kLeft + kCorner + kCorner * std::cos(a), kBottom - kCorner + kCorner * std::sin(a)});
-    }
-    for (int i = 0; i <= n; ++i) {  // bottom-right corner, center (43, 42)
-        float a = 3.14159265f * (0.5f - 0.5f * i / n);
-        p.push_back({kRight - kCorner + kCorner * std::cos(a), kBottom - kCorner + kCorner * std::sin(a)});
-    }
-    p.push_back({kRight, kRimY});
-    return p;
-}
-
-float DistToSegment(float px, float py, Pt a, Pt b) {
-    float vx = b.x - a.x, vy = b.y - a.y, wx = px - a.x, wy = py - a.y;
-    float len2 = vx * vx + vy * vy;
-    float t = len2 > 0 ? std::clamp((wx * vx + wy * vy) / len2, 0.0f, 1.0f) : 0.0f;
-    float dx = px - (a.x + t * vx), dy = py - (a.y + t * vy);
-    return std::sqrt(dx * dx + dy * dy);
-}
-
-uint32_t Premul(COLORREF c, int a) {
-    uint32_t r = GetRValue(c) * a / 255, g = GetGValue(c) * a / 255, b = GetBValue(c) * a / 255;
-    return ((uint32_t)a << 24) | (r << 16) | (g << 8) | b;
-}
-
-uint32_t Over(uint32_t src, uint32_t dst) {
-    uint32_t sa = src >> 24, inv = 255 - sa;
-    auto ch = [&](int shift) { return ((src >> shift) & 255) + (((dst >> shift) & 255) * inv) / 255; };
-    return (ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0);
-}
-
-// Anti-aliased stroke of the U path, `width` in px, into canvas pixels at (ox, oy), scale s/64.
-void StrokeTray(Canvas& c, int ox, int oy, int s, float width, COLORREF color, BYTE alpha = 255) {
-    std::vector<Pt> path = TrayPath();
-    float k = s / 64.0f, half = width / 2;
-    int x0 = std::max(0, ox + (int)(kLeft * k - width)), x1 = std::min(c.width(), ox + (int)(kRight * k + width) + 1);
-    int y0 = std::max(0, oy + (int)(kRimY * k - width)), y1 = std::min(c.height(), oy + (int)(kBottom * k + width) + 1);
-    uint32_t* px = c.pixels();
-    for (int y = y0; y < y1; ++y)
-        for (int x = x0; x < x1; ++x) {
-            float gx = (x - ox + 0.5f) / k, gy = (y - oy + 0.5f) / k, d = 1e9f;
-            for (size_t i = 0; i + 1 < path.size(); ++i) d = std::min(d, DistToSegment(gx, gy, path[i], path[i + 1]));
-            float cov = std::clamp(half + 0.5f - d * k, 0.0f, 1.0f);
-            if (cov <= 0) continue;
-            uint32_t& dst = px[(size_t)y * c.width() + x];
-            dst = Over(Premul(color, (int)(alpha * cov + 0.5f)), dst);
-        }
-}
-
-// A paper card in the tray: flat color with volume — lighter top, darker bottom, a highlight on its top
+// A paper card in the drawer: flat color with volume — lighter top, darker bottom, a highlight on its top
 // edge and a soft shadow below, so it reads as a solid block, not a line.
 struct Card {
     float y, h;
@@ -114,32 +53,53 @@ HICON ToIcon(const Canvas& c, int size) {
     return icon;
 }
 
-// Card colors: brand blue, note mint, paper (top → bottom of each card).
-constexpr COLORREF kBlueTop = RGB(0x78, 0xB4, 0xDC), kBlueBottom = RGB(0x46, 0x82, 0xAE);
+// Card colors (top -> bottom of each card): Nocellara Green, note mint, paper.
+constexpr COLORREF kGreenTop = RGB(0x86, 0xA6, 0x3E), kGreenBottom = RGB(0x5C, 0x7A, 0x20);
 constexpr COLORREF kMintTop = RGB(0xD6, 0xF0, 0xE2), kMintBottom = RGB(0xA6, 0xD2, 0xBA);
 constexpr COLORREF kPaperTop = RGB(0xFF, 0xFF, 0xFF), kPaperBottom = RGB(0xEC, 0xE2, 0xD4);
+// Walnut, lit from above (the drawer's gradient runs over the whole tile height).
+constexpr COLORREF kWalnutTop = RGB(0x9A, 0x6A, 0x44), kWalnutBottom = RGB(0x46, 0x2B, 0x1B);
+constexpr COLORREF kShadow = RGB(0x26, 0x16, 0x0C);
+
+COLORREF Lerp(COLORREF a, COLORREF b, float t) {
+    auto ch = [t](int x, int y) { return (BYTE)std::lround(x + (y - x) * t); };
+    return RGB(ch(GetRValue(a), GetRValue(b)), ch(GetGValue(a), GetGValue(b)), ch(GetBValue(a), GetBValue(b)));
+}
 
 }  // namespace
 
 void DrawMark(Canvas& c, int x, int y, int s) {
     float k = s / 64.0f;
-    int px = std::max(1, (int)std::lround(k));
-    RECT tile{x + (LONG)std::lround(2 * k), y + (LONG)std::lround(2 * k), x + (LONG)std::lround(62 * k),
-              y + (LONG)std::lround(62 * k)};
-    c.FillRoundRectV(tile, (int)std::lround(14 * k), RGB(0x9A, 0x6A, 0x44), RGB(0x46, 0x2B, 0x1B));
-    // Cards sit inside the tray with a gap to its floor and walls. At icon sizes (≤ 32 px: tray, small
-    // icons) a thicker tray and two wide cards, mint below so it doesn't merge with the cream floor.
-    bool small = s <= 32;
+    auto X = [&](float u) { return x + (LONG)std::lround(u * k); };
+    auto Y = [&](float u) { return y + (LONG)std::lround(u * k); };
+    int px = std::max(1, (int)std::lround(k)), radius = (int)std::lround(14 * k);
+    bool small = s <= 32;  // tray and small icons: fewer, thicker parts so they read as surfaces
+    // The desktop: a paper tile with a hairline edge so it holds on light backgrounds.
+    c.FillRoundRect({X(2), Y(2), X(62), Y(62)}, radius, RGB(0xB8, 0xAE, 0xA0));
+    c.FillRoundRectV({X(2) + 1, Y(2) + 1, X(62) - 1, Y(62) - 1}, std::max(1, radius - 1), RGB(0xFB, 0xF8, 0xF2),
+                     RGB(0xE8, 0xE0, 0xD3));
+    // Sideck: the walnut drawer docked on the right edge (square on its open side), its shadow on the desktop.
+    const float dl = small ? 27.0f : 29.0f;
+    c.FillRoundRect({X(dl) - 2 * px, Y(2), X(dl + 16), Y(62)}, 0, kShadow, 60);
+    c.FillRoundRectV({X(dl), Y(2), X(62), Y(62)}, radius, kWalnutTop, kWalnutBottom);
+    c.FillRoundRectV({X(dl), Y(2), X(dl + 16), Y(62)}, 0, kWalnutTop, kWalnutBottom);
+    // The bookmark handle sticking out toward the desktop, with its grip.
+    const float ht = small ? 20.0f : 22.0f, hb = small ? 44.0f : 42.0f, hl = small ? 17.0f : 20.0f;
+    float t0 = (ht - 2) / 60, t1 = (hb - 2) / 60;
+    c.FillRoundRect({X(hl) - px, Y(ht) + px, X(dl + 2), Y(hb) + px}, (int)std::lround(4 * k), kShadow, 70);
+    c.FillRoundRectV({X(hl), Y(ht), X(dl + 2), Y(hb)}, (int)std::lround(4 * k), Lerp(kWalnutTop, kWalnutBottom, t0),
+                     Lerp(kWalnutTop, kWalnutBottom, t1));
+    if (!small)
+        for (int i = -1; i <= 1; ++i)
+            c.FillRoundRect({X(hl + 2.5f), Y(32 + i * 5.0f - 0.8f), X(hl + 6.5f), Y(32 + i * 5.0f + 0.8f)}, px,
+                            RGB(0xF6, 0xEE, 0xE4), 220);
+    // Pile cards stacked down the drawer.
     if (small)
-        DrawCards(c, x, y, s, {{33.5f, 8.5f, kMintTop, kMintBottom}, {24, 8.5f, kBlueTop, kBlueBottom}}, 19, 45);
+        DrawCards(c, x, y, s, {{12, 13, kGreenTop, kGreenBottom}, {31, 13, kPaperTop, kPaperBottom}}, dl + 5, 57);
     else
         DrawCards(c, x, y, s,
-                  {{38, 5.5f, kPaperTop, kPaperBottom}, {30.5f, 5.5f, kMintTop, kMintBottom},
-                   {23, 5.5f, kBlueTop, kBlueBottom}},
-                  20, 44);
-    float stroke = std::max(2.0f, (small ? 5.5f : 4.5f) * k);
-    StrokeTray(c, x, y + px, s, stroke, RGB(0x26, 0x16, 0x0C), 120);  // the tray's shadow on the tile
-    StrokeTray(c, x, y, s, stroke, RGB(0xF6, 0xEE, 0xE4));
+                  {{10, 10, kGreenTop, kGreenBottom}, {24, 10, kMintTop, kMintBottom}, {38, 10, kPaperTop, kPaperBottom}},
+                  dl + 5, 57);
 }
 
 HICON MakeAppIcon(int size) {
