@@ -1,15 +1,14 @@
-"""Outlines the Olive Deck wordmarks (brand board spec) so the app and the brand assets don't
-depend on the font: lowercase, Bricolage Grotesque, opsz 96, letter-spacing -0.04em, the symbolic
-part at weight 380 and "deck" at 760 -- "olive deck" for the product and "sideck" for the edge
-organizer.
+"""Outlines the Sideck wordmark (brand board spec) so the app and the brand assets don't depend on
+the font: lowercase "sideck", Bricolage Grotesque, opsz 96, letter-spacing -0.04em, "si" at weight 380
+and "deck" at 760.
 
 Font: Bricolage Grotesque (SIL Open Font License 1.1), google/fonts ofl/bricolagegrotesque,
 file "BricolageGrotesque[opsz,wdth,wght].ttf" (git blob 9a4ca271ff84357bb8f8830ce71b85ea3571f731).
 The font itself is not in this repo; outlining a logo is allowed by the OFL.
 
-Writes, for each mark:
-  assets/brand/<name>.svg      ink (#1A1917) on transparent, tight box, baseline at the bottom
-  src/ui/<name>_data.inc       flattened contours for Canvas (font units, y up, baseline 0)
+Writes:
+  assets/brand/wordmark.svg    ink (#1A1917) on transparent, tight box, baseline at the bottom
+  src/ui/wordmark_data.inc     flattened contours for Canvas (font units, y up, baseline 0)
 
 Usage (needs fonttools and uharfbuzz):
   python scripts/gen_wordmark.py <path to the .ttf>
@@ -21,11 +20,8 @@ import uharfbuzz as hb
 from fontTools.pens.basePen import BasePen
 from fontTools.ttLib import TTFont
 
-# (file name, C++ prefix, text, weight runs); a space inherits the normal weight.
-MARKS = [
-    ("wordmark", "kWordmark", "olive deck", [("olive", 380), (" ", 400), ("deck", 760)]),
-    ("sideck", "kSideck", "sideck", [("si", 380), ("deck", 760)]),
-]
+# (file name, C++ prefix, text, weight runs); a space would inherit the normal weight.
+MARKS = [("wordmark", "kWordmark", "sideck", [("si", 380), ("deck", 760)])]
 OPSZ, WDTH, TRACKING = 96, 100, -0.04
 CURVE_STEPS = 8  # segments per quadratic curve when flattening
 

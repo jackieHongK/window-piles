@@ -184,7 +184,7 @@ export const Toast: React.FC<{ icon: string; from: string; text: string; at: num
   );
 };
 
-/** Olive Deck mark (same as the app icon, src/app/app_icon.cpp): a walnut tile, a cream U-shaped
+/** Sideck mark (same as the app icon, src/app/app_icon.cpp): a walnut tile, a cream U-shaped
  *  tray, and three cards stacked inside it — all below the rim, "never overflow". 64-unit grid. */
 export const Logo: React.FC<{ size?: number }> = ({ size = 72 }) => (
   <svg width={size} height={size} viewBox="0 0 64 64">
@@ -204,7 +204,7 @@ export const Logo: React.FC<{ size?: number }> = ({ size = 72 }) => (
 );
 
 export const BRAND = {
-  name: 'Olive Deck',
+  name: 'Sideck',
   slogan: 'Tasks stack up, but never overflow.',
   tagline: 'Your windows. Your tasks. One organized desktop.',
 };

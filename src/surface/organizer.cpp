@@ -708,8 +708,8 @@ void Organizer::RenderTray(bool present) {
         // warm off-white (the labels' cream with a fifth of the material in it, so it sits in rather than
         // glares), its lower edge in shadow.
         bool dark = kMaterials[Mat()].dark;
-        DrawWordmark(c, g.logo.left, ly + 1, lh, dark ? Mix(base, RGB(0, 0, 0), 0.5) : Mix(base, RGB(255, 255, 255), 0.35), Mark::Sideck);
-        DrawWordmark(c, g.logo.left, ly, lh, dark ? Mix(Ink(), base, 0.2) : Mix(base, RGB(0, 0, 0), 0.5), Mark::Sideck);
+        DrawWordmark(c, g.logo.left, ly + 1, lh, dark ? Mix(base, RGB(0, 0, 0), 0.5) : Mix(base, RGB(255, 255, 255), 0.35));
+        DrawWordmark(c, g.logo.left, ly, lh, dark ? Mix(Ink(), base, 0.2) : Mix(base, RGB(0, 0, 0), 0.5));
     }
     // The pin, at the end of the logo row: pinned, the drawer stays out; unpinned, it folds away by itself.
     {

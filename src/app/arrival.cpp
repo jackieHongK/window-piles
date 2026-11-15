@@ -89,7 +89,7 @@ void RegisterUrlProtocol() {
     std::wstring cmd = L"\"" + std::wstring(exe) + L"\" \"%1\"";
     // Only write when it isn't already ours: pointing at this exe (not a copy elsewhere, a rebuilt path) and
     // named after the product as it is now.
-    const std::wstring name = L"URL:Olive Deck";
+    const std::wstring name = L"URL:Sideck";
     wchar_t cur[MAX_PATH * 2] = {}, curName[64] = {};
     DWORD size = sizeof(cur), nameSize = sizeof(curName);
     if (RegGetValueW(HKEY_CURRENT_USER, (base + L"\\shell\\open\\command").c_str(), nullptr, RRF_RT_REG_SZ, nullptr, cur, &size) == ERROR_SUCCESS &&

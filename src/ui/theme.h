@@ -1,4 +1,4 @@
-// Design tokens — Olive Deck, "Deskterior": the screen is a desk, piles are paper stacks.
+// Design tokens — Sideck, "Deskterior": the screen is a desk, piles are paper stacks.
 // Warm "ink" neutrals on white paper, Nocellara Green as the key color (mark and focus only).
 // Other color appears only where the user chose it (pile title bars).
 #pragma once
