@@ -14,6 +14,7 @@
 #include <winternl.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cwctype>
 #include <vector>
 
@@ -236,6 +237,140 @@ bool Run(const std::wstring& file, const std::wstring& params) {
 }  // namespace
 
 bool IsBrowser(const std::wstring& exePath) { return IsChromium(exePath) || IsFirefox(exePath); }
+
+bool IsChromiumBrowser(const std::wstring& exePath) { return IsChromium(exePath); }
+
+namespace {
+
+// The value of a "--name=value" / --name="value" switch in a command line ("" if absent).
+std::wstring SwitchValue(const std::wstring& args, const wchar_t* name) {
+    std::wstring key = std::wstring(L"--") + name + L"=";
+    size_t k = Lower(args).find(key);
+    if (k == std::wstring::npos) return {};
+    size_t v = k + key.size();
+    if (v < args.size() && args[v] == L'"') {
+        size_t end = args.find(L'"', v + 1);
+        return args.substr(v + 1, end == std::wstring::npos ? std::wstring::npos : end - v - 1);
+    }
+    size_t end = v;
+    while (end < args.size() && !iswspace(args[end])) ++end;
+    return args.substr(v, end - v);
+}
+
+std::wstring LaunchArgs(const std::wstring& exePath, const LaunchInfo& info, std::wstring* program) {
+    std::wstring args = info.command.empty() ? std::wstring() : ArgsOf(info.command, program);
+    if (program->empty()) *program = exePath;
+    return args;
+}
+
+std::wstring ProfileOf(const std::wstring& args) {
+    std::wstring p = SwitchValue(args, L"profile-directory");
+    return p.empty() ? L"Default" : p;
+}
+
+// The profile switches of a remembered launch command, without anything else it carried (an --app, a URL).
+std::wstring ProfileArgs(const std::wstring& args) {
+    std::wstring out;
+    for (const wchar_t* name : {L"user-data-dir", L"profile-directory"}) {
+        std::wstring v = SwitchValue(args, name);
+        if (!v.empty()) out += std::wstring(out.empty() ? L"" : L" ") + L"--" + name + L"=" + Quoted(v);
+    }
+    return out;
+}
+
+// Where the browser keeps its profiles: --user-data-dir, else "%LOCALAPPDATA%\<vendor>\<browser>\User Data"
+// for an exe in "...\<vendor>\<browser>\Application\" (Chrome, Edge, Whale, Brave, Vivaldi).
+std::wstring UserDataDir(const std::wstring& exePath, const std::wstring& args) {
+    std::wstring dir = SwitchValue(args, L"user-data-dir");
+    if (!dir.empty()) return dir;
+    std::wstring l = Lower(exePath);
+    size_t app = l.rfind(L"\\application\\");
+    if (app == std::wstring::npos) return {};
+    std::wstring base = l.substr(0, app);  // ...\google\chrome
+    std::wstring rel;
+    for (const wchar_t* root : {L"\\program files (x86)\\", L"\\program files\\", L"\\appdata\\local\\"}) {
+        size_t r = base.find(root);
+        if (r != std::wstring::npos) {
+            rel = exePath.substr(r + wcslen(root), app - r - wcslen(root));
+            break;
+        }
+    }
+    if (rel.empty()) return {};
+    wchar_t local[MAX_PATH] = {};
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return {};
+    return std::wstring(local) + L"\\" + rel + L"\\User Data";
+}
+
+}  // namespace
+
+std::wstring BrowserProfileKey(const std::wstring& exePath, const LaunchInfo& info) {
+    std::wstring program;
+    std::wstring args = LaunchArgs(exePath, info, &program);
+    return Lower(exePath + L"|" + SwitchValue(args, L"user-data-dir") + L"|" + ProfileOf(args));
+}
+
+bool BrowserRunning(const std::wstring& exePath) {
+    struct Ctx {
+        std::wstring exe;
+        bool found = false;
+    } ctx{Lower(exePath)};
+    // Its windows are the cheap way to find it: every browser process owns at least a hidden one.
+    EnumWindows([](HWND h, LPARAM lp) -> BOOL {
+        auto* c = (Ctx*)lp;
+        wchar_t cls[32] = {};
+        GetClassNameW(h, cls, 32);
+        if (wcsncmp(cls, L"Chrome_", 7) != 0) return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        if (Lower(ProcessExePath(pid)) != c->exe) return TRUE;
+        c->found = true;
+        return FALSE;
+    }, (LPARAM)&ctx);
+    return ctx.found;
+}
+
+bool RestoreBrowserSession(const std::wstring& exePath, const LaunchInfo& info) {
+    std::wstring program;
+    std::wstring args = ProfileArgs(LaunchArgs(exePath, info, &program));
+    args += std::wstring(args.empty() ? L"" : L" ") + L"--restore-last-session";
+    Log("relaunch: %s, last session (%zu chars of arguments)", Utf8(FileNameOf(program)).c_str(), args.size());
+    return Run(program, args);
+}
+
+BrowserStartup BrowserStartupSetting(const std::wstring& exePath, const LaunchInfo& info) {
+    std::wstring program;
+    std::wstring args = LaunchArgs(exePath, info, &program);
+    std::wstring dir = UserDataDir(exePath, args);
+    if (dir.empty()) return BrowserStartup::Unknown;
+    HANDLE f = CreateFileW((dir + L"\\" + ProfileOf(args) + L"\\Preferences").c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return BrowserStartup::Unknown;
+    LARGE_INTEGER size{};
+    GetFileSizeEx(f, &size);
+    std::string json((size_t)std::min<LONGLONG>(size.QuadPart, 16ll << 20), '\0');
+    DWORD read = 0;
+    BOOL ok = ReadFile(f, json.data(), (DWORD)json.size(), &read, nullptr);
+    CloseHandle(f);
+    if (!ok || read == 0) return BrowserStartup::Unknown;
+    json.resize(read);
+    // "session":{"restore_on_startup":1,...}: 1 continues where it left off; absent is the default (a new tab).
+    const std::string key = "\"restore_on_startup\":";
+    size_t k = json.find(key);
+    if (k == std::string::npos) return BrowserStartup::Other;
+    size_t v = k + key.size();
+    while (v < json.size() && json[v] == ' ') ++v;
+    return v < json.size() && json[v] == '1' && (v + 1 >= json.size() || !isdigit((unsigned char)json[v + 1]))
+               ? BrowserStartup::Restores
+               : BrowserStartup::Other;
+}
+
+bool OpenBrowserStartupSettings(const std::wstring& exePath, const LaunchInfo& info) {
+    std::wstring program;
+    std::wstring args = ProfileArgs(LaunchArgs(exePath, info, &program));
+    args += std::wstring(args.empty() ? L"" : L" ") + L"chrome://settings/onStartup";
+    return Run(program, args);
+}
 
 std::wstring PackagedAppId(const std::wstring& exePath) { return AumidFromPackagePath(exePath); }
 

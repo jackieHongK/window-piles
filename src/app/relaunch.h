@@ -29,6 +29,22 @@ bool LaunchWindow(const std::wstring& exePath, const LaunchInfo& info);
 // A browser opens one window per start (with "new window"): a pile with two of its windows starts it twice.
 bool IsBrowser(const std::wstring& exePath);
 
+// Chromium browsers (Chrome, Edge, Whale, Brave, …): their tabs live only in the browser. A window that is
+// gone (a reboot closed the browser) comes back with its tabs only from the browser's own last session.
+bool IsChromiumBrowser(const std::wstring& exePath);
+// "<exe>|<profile>", lower case: which browser profile a window (its remembered launch command) belongs to.
+std::wstring BrowserProfileKey(const std::wstring& exePath, const LaunchInfo& info);
+// Some process of this exact browser is running (one process holds every profile's windows).
+bool BrowserRunning(const std::wstring& exePath);
+// Starts the browser (not running) with that profile's last session restored: every window it had, with
+// its tabs. A running browser ignores this, so it is only worth it when BrowserRunning is false.
+bool RestoreBrowserSession(const std::wstring& exePath, const LaunchInfo& info);
+// What the profile does when the browser starts ("On startup" in its settings), read from its Preferences.
+enum class BrowserStartup { Unknown, Restores, Other };
+BrowserStartup BrowserStartupSetting(const std::wstring& exePath, const LaunchInfo& info);
+// Opens that profile's "On startup" settings page.
+bool OpenBrowserStartupSettings(const std::wstring& exePath, const LaunchInfo& info);
+
 // A Store app's id from its exe path (…\WindowsApps\<package>\…): read from the manifest of the package as
 // installed now (the version folder in a saved path is gone once the app has updated).
 std::wstring PackagedAppId(const std::wstring& exePath);

@@ -823,6 +823,7 @@ void App::RelaunchMissing(Pile& pile) {
 void App::LaunchIntoPile(Pile& pile, const MissingWindow& w) {
     // Starts that window again the way it was remembered (its document, folder, browser profile; a Store
     // app by its id). Its next window joins this pile and takes the entry off the list (TryReclaim).
+    if (RestoreBrowserWindows(w)) return;
     if (!LaunchWindow(w.exePath, {w.launch, w.aumid})) {
         Notify(L"앱을 열지 못했어요", w.appName + L"을(를) 다시 시작할 수 없었어요. 직접 열어서 더미에 넣어 주세요.");
         return;
@@ -833,6 +834,59 @@ void App::LaunchIntoPile(Pile& pile, const MissingWindow& w) {
     if (!IsBrowser(w.exePath)) {  // a browser always opens a new window: never take the one being used
         adoptPending_.push_back({pile.id, AppKey(w.exePath)});
         SetTimer(main_, kTimerAdopt, 2500, nullptr);
+    }
+}
+
+bool App::RestoreBrowserWindows(const MissingWindow& w) {
+    // A browser window keeps its tabs only in the browser: a new window would be an empty one. The browser's
+    // last session has them all; restored, each window comes back with its old title and goes back into the
+    // pile missing that title (TryReclaim), whichever pile that is. Windows of no pile just stay open.
+    if (!IsChromiumBrowser(w.exePath)) return false;
+    LaunchInfo info{w.launch, w.aumid};
+    std::wstring key = BrowserProfileKey(w.exePath, info);
+    double now = NowMs();
+    // Clicked again: after the hint, or once the session had its time to come in, it wasn't in there — a new
+    // window then (as before). Right after a restore started, its windows are still on their way.
+    auto done = browserRestored_.find(key);
+    if (done != browserRestored_.end()) {
+        bool hinted = done->second < 0;
+        if (!hinted && now - done->second < 30 * 1000) return true;
+        browserRestored_.erase(done);
+        return false;
+    }
+    browserRestored_[key] = now;
+    restoreUntil_ = now + 5 * 60 * 1000;
+    for (auto& p : piles_)  // the other windows of that profile come with the session: no new window for them
+        for (MissingWindow& m : p->missing)
+            if (IsChromiumBrowser(m.exePath) && BrowserProfileKey(m.exePath, {m.launch, m.aumid}) == key) m.launched = true;
+    UpdateReclaim();
+    if (!BrowserRunning(w.exePath)) {
+        if (RestoreBrowserSession(w.exePath, info)) return true;
+        browserRestored_.erase(key);
+        return false;
+    }
+    // Already running: only the browser can reopen what it closed (Ctrl+Shift+T reopens its last closed
+    // windows, all of the session after a restart). Clicking the window again opens a new, empty one.
+    browserRestored_[key] = -now;  // hinted
+    std::wstring app = FriendlyAppName(FileName(w.exePath));
+    Notify(app + L"에서 Ctrl+Shift+T를 눌러 주세요",
+           L"닫히기 전 창이 탭까지 그대로 다시 열리고 원래 더미로 돌아가요. 빈 새 창이 필요하면 한 번 더 누르세요.");
+    return true;
+}
+
+void App::CheckBrowserStartup(const Pile& pile) {
+    for (const Member& m : pile.members) {
+        if (!IsChromiumBrowser(m.exePath)) continue;
+        LaunchInfo info{m.launch, m.aumid};
+        std::wstring key = BrowserProfileKey(m.exePath, info);
+        if (!startupChecked_.insert(key).second) continue;
+        if (BrowserStartupSetting(m.exePath, info) != BrowserStartup::Other) continue;
+        Log("browser: %s does not restore its windows on startup", Utf8(FileName(m.exePath)).c_str());
+        std::wstring app = FriendlyAppName(FileName(m.exePath)), exe = m.exePath;
+        Notify(L"재시작하면 더미 속 " + app + L" 창이 사라져요",
+               L"지금 " + app + L" 설정은 시작할 때 새 탭만 열어요. 이 알림을 눌러 '시작 시' → '중단한 위치에서 계속하기'를 골라 주세요.",
+               [exe, info] { OpenBrowserStartupSettings(exe, info); });
+        return;  // one note at a time
     }
 }
 
@@ -1350,6 +1404,7 @@ void App::Fold(Pile& pile) {
     std::vector<HWND> all;
     for (auto& m : pile.members) all.push_back(m.hwnd);
     HideMembers(pile, all, true);
+    CheckBrowserStartup(pile);  // once per browser profile and run: will a restart bring these windows back?
 }
 
 void App::Activate(Pile& pile) {
@@ -1707,7 +1762,8 @@ void App::AddTrayIcon() {
     Shell_NotifyIconW(NIM_SETVERSION, &nid_);
 }
 
-void App::Notify(const std::wstring& title, const std::wstring& text) {
+void App::Notify(const std::wstring& title, const std::wstring& text, std::function<void()> onClick) {
+    noteClick_ = std::move(onClick);
     NOTIFYICONDATAW n = nid_;
     n.uFlags = NIF_INFO;
     n.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
@@ -1962,7 +2018,8 @@ void App::UpdateReclaim() {
     bool anyMissing = false;
     for (auto& p : piles_) anyMissing |= !p->missing.empty();
     if (NowMs() >= launchJoinUntil_) launchJoin_.clear();
-    bool want = (anyMissing && afterBoot_ && NowMs() - startedMs_ < kReclaimWindowMs) || !launchJoin_.empty();
+    bool want = (anyMissing && ((afterBoot_ && NowMs() - startedMs_ < kReclaimWindowMs) || NowMs() < restoreUntil_)) ||
+                !launchJoin_.empty();
     if (want == reclaimActive_) return;
     reclaimActive_ = want;
     if (want) {
@@ -2001,7 +2058,7 @@ void App::TryReclaim(HWND hwnd, bool justShown) {
     if (exe.empty()) return;
     // Same app, same window title as before the reboot: it belongs in that pile.
     Pile* target = nullptr;
-    if (afterBoot_ && NowMs() - startedMs_ < kReclaimWindowMs)
+    if ((afterBoot_ && NowMs() - startedMs_ < kReclaimWindowMs) || NowMs() < restoreUntil_)  // or a browser's session
         for (auto& p : piles_)
             if (std::any_of(p->missing.begin(), p->missing.end(),
                             [&](const MissingWindow& w) { return w.title == title && AppKey(w.exePath) == exe; })) {
@@ -2153,6 +2210,12 @@ LRESULT App::HandleMain(UINT msg, WPARAM wp, LPARAM lp) {
                 case NIN_SELECT:
                 case NIN_KEYSELECT:
                 case WM_LBUTTONUP: ShowGuide(); break;
+                case NIN_BALLOONUSERCLICK:
+                    if (auto click = std::move(noteClick_)) {
+                        noteClick_ = nullptr;
+                        click();
+                    }
+                    break;
             }
             return 0;
         case WM_APP_SHOW_GUIDE: ShowGuide(); return 0;

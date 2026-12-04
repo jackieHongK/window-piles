@@ -5,7 +5,9 @@
 #include <windows.h>
 #include <shellapi.h>
 
+#include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -122,6 +124,12 @@ private:
     // Opening a pile reopens its closed apps (once per app); their next window joins the pile.
     void RelaunchMissing(Pile& pile);
     void LaunchIntoPile(Pile& pile, const MissingWindow& w);
+    // A Chromium browser window to bring back: true when it was handled as the browser's last session (the
+    // browser started with it restored, or a hint to restore it in the running browser) instead of a new window.
+    bool RestoreBrowserWindows(const MissingWindow& w);
+    // Folding a pile with browser windows: once per profile and run, a note if that browser won't bring its
+    // windows back after a restart (its "On startup" setting).
+    void CheckBrowserStartup(const Pile& pile);
     void RememberLaunch(Member& m);  // how to bring its window back later (app/relaunch.h)
     void AdoptLaunched();             // started from a card, no new window: take its running one
     // The next window of `exePath` (within a minute) joins the pile: it was opened from the pile.
@@ -149,7 +157,8 @@ private:
     void ShowTrayMenu();
     void ShowGuide();     // 설정 · 사용법, on 사용법
     void ShowSettings();  // ... on 설정
-    void Notify(const std::wstring& title, const std::wstring& text);
+    // `onClick`: what clicking the note does (nothing when empty; replaced by the next note).
+    void Notify(const std::wstring& title, const std::wstring& text, std::function<void()> onClick = {});
     POINT NextSlot(POINT nearPt);
     std::wstring AutoName(const Pile& pile) const;
     void Quit();
@@ -204,6 +213,12 @@ private:
     std::wstring displaysKey_;  // the displays as last seen: the organizer is laid out again when they change
     int settleTicks_ = 0;       // display re-checks still to come (DisplaySettleTick)
     double launchJoinUntil_ = 0;                // their windows join until then
+    // A browser's last session is being restored: until then, windows with the title of a window a pile is
+    // missing go back into it (as right after a reboot).
+    double restoreUntil_ = 0;
+    std::map<std::wstring, double> browserRestored_;  // browser profile key → when its session was restored / hinted
+    std::set<std::wstring> startupChecked_;           // browser profiles whose startup setting was looked at
+    std::function<void()> noteClick_;                 // what clicking the last note does
     std::vector<HWND> untitledShown_;           // appeared without a title yet: their first title still counts as new
     UINT shellHookMsg_ = 0;                        // HSHELL_* notifications from Explorer
     std::map<DWORD, HWINEVENTHOOK> titleHooks_;    // pid → title-change hook scoped to that process
