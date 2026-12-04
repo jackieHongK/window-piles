@@ -75,6 +75,7 @@ private:
     Pile* FindPile(int id);
     Pile* ActivePile();
     Pile& CreatePile(POINT nearPt);
+    void AddMember(Pile& pile, HWND hwnd, const WINDOWPLACEMENT& placement);  // as it is now; not hidden yet
     void RemovePile(Pile& pile);
     void HideMembers(Pile& pile, const std::vector<HWND>& hwnds, bool readPlacement, bool animate = true);
     void Fold(Pile& pile);
@@ -209,6 +210,15 @@ private:
     BackgroundApps background_;  // apps whose every window is put away step back (memory priority, EcoQoS)
     bool restApps_ = true;  // 설정: 더미 속 앱 쉬게 하기
     void UpdateBackground();
+    // 끼어들기 키 (Win+Alt+Space, 설정 to turn off): what is on the desk is put away, nothing asked. In a
+    // pile, it folds together with the other windows out on the screen: the desk is clear for what came
+    // up. With no pile open, the windows out become a new pile and the pile that was interrupted opens.
+    void Interrupt();
+    std::vector<HWND> DeskWindows();  // out on the screen (any display, this desktop), in no pile
+    void SetInterruptKey(bool on);
+    bool interruptKey_ = false;  // registered
+    int interruptedPile_ = 0;    // the pile to go back to when the interruption is put away (0: none)
+    bool interruptTold_ = false; // the "press again to go back" hint shown this run
     bool journalDirty_ = false;
     bool flushPosted_ = false;
     std::vector<int> refreshIds_;  // piles to redraw at the next flush

@@ -52,6 +52,7 @@ constexpr int kDisplaySettleTicks = 8;          // ... one a second, for this ma
 // How long after start-up windows reopened by their apps are put back into their piles.
 constexpr double kReclaimWindowMs = 15 * 60 * 1000;
 constexpr UINT kTrayId = 1;
+constexpr int kHotkeyInterrupt = 1;  // Win+Alt+Space (App::Interrupt)
 constexpr int kAnimMs = 240;  // brand motion: 240 ms ease-out (+ a 2 px settle when folding)
 constexpr DWORD kIdleMs = 5 * 60 * 1000;  // no input for this long: not counted as work time
 constexpr DWORD kFlashGraceMs = 3000;      // flashes this soon after folding are ignored for badges
@@ -72,6 +73,7 @@ enum MenuId : UINT {
     kMenuMemoFolder,
     kMenuOnTop,
     kMenuHideUi,
+    kMenuInterrupt,
 };
 
 std::wstring FileName(const std::wstring& path) {
@@ -327,6 +329,7 @@ int App::Run() {
             s.shown = !uiHidden_;
             s.marks = marks_ != nullptr;
             s.rest = restApps_;
+            s.interrupt = !FlagExists(L"interrupt.off");
             s.organizer = organizer_ != nullptr;
             Organizer::Place p = organizer_ ? organizer_->place() : LoadOrganizerPlace();
             s.right = p.right;
@@ -351,6 +354,10 @@ int App::Run() {
                 restApps_ = s.rest;
                 SetFlag(L"rest.off", !s.rest);
                 UpdateBackground();
+            }
+            if (s.interrupt != !FlagExists(L"interrupt.off")) {
+                SetFlag(L"interrupt.off", !s.interrupt);
+                SetInterruptKey(s.interrupt);
             }
             if (s.roundBullets != MemoRoundBullets()) {
                 SetMemoRoundBullets(s.roundBullets);
@@ -394,6 +401,7 @@ int App::Run() {
     if (!FlagExists(L"organizer.off")) SetOrganizer(true);
     if (!FlagExists(L"marks.off")) SetMarks(true);
     SetMemoRoundBullets(!FlagExists(L"bullets.dash"));
+    if (!FlagExists(L"interrupt.off")) SetInterruptKey(true);
     RegisterUrlProtocol();  // windowpiles:// for the unboxing page's hand-off
     if (int y = TakePendingArrive(); y >= 0) PostMessageW(main_, WM_APP_ARRIVE, (WPARAM)y, 0);
 
@@ -705,17 +713,7 @@ void App::OnDragDrop(HWND hwnd, const WINDOWPLACEMENT& before, POINT cursor, Dro
     }
     if (!target) target = &CreatePile(cursor);
 
-    Member m;
-    m.hwnd = hwnd;
-    GetWindowThreadProcessId(hwnd, &m.pid);
-    m.createTime = ProcessCreateTime(m.pid);
-    m.className = WindowClass(hwnd);
-    m.exePath = ProcessExePath(m.pid);
-    m.title = WindowTitle(hwnd);
-    RememberLaunch(m);
-    m.placement = before;  // come back to where it was before the drag, not to the drop spot
-    ClaimMissing(*target, m);
-    target->members.push_back(std::move(m));
+    AddMember(*target, hwnd, before);  // comes back to where it was before the drag, not to the drop spot
 
     if (target->folded) {
         HideMembers(*target, {hwnd}, false);
@@ -1124,6 +1122,87 @@ Pile& App::CreatePile(POINT nearPt) {
     p->view = std::make_unique<PileWindow>(*p, *this);
     piles_.push_back(std::move(p));
     return *piles_.back();
+}
+
+void App::AddMember(Pile& pile, HWND hwnd, const WINDOWPLACEMENT& placement) {
+    Member m;
+    m.hwnd = hwnd;
+    GetWindowThreadProcessId(hwnd, &m.pid);
+    m.createTime = ProcessCreateTime(m.pid);
+    m.className = WindowClass(hwnd);
+    m.exePath = ProcessExePath(m.pid);
+    m.title = WindowTitle(hwnd);
+    RememberLaunch(m);
+    m.placement = placement;
+    ClaimMissing(pile, m);
+    pile.members.push_back(std::move(m));
+}
+
+std::vector<HWND> App::DeskWindows() {
+    std::vector<HWND> out;
+    for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {  // front to back
+        RECT r;
+        if (!CanPile(h) || IsIconic(h) || PileOf(h) || !GetWindowRect(h, &r) || !HasArea(r)) continue;
+        if (UsingTestDataDir() && WindowTitle(h).rfind(L"TW-", 0) != 0) continue;  // tests leave the user's windows be
+        out.push_back(h);
+    }
+    return out;
+}
+
+void App::Interrupt() {
+    if (quitting_ || stateFrozen_ || (drag_ && drag_->dragging())) return;
+    std::vector<HWND> desk = DeskWindows();
+    POINT cursor;
+    GetCursorPos(&cursor);
+    if (Pile* active = ActivePile()) {
+        // Something came up: this work, and whatever else is out with it, goes away together.
+        int id = active->id;
+        for (HWND h : desk) {
+            WINDOWPLACEMENT wp{sizeof(wp)};
+            GetWindowPlacement(h, &wp);
+            AddMember(*active, h, wp);
+        }
+        Log("interrupt: pile %d folded with %zu more windows", id, desk.size());
+        Fold(*active);
+        interruptedPile_ = id;
+        if (Pile* p = FindPile(id); p && !interruptTold_) {
+            interruptTold_ = true;
+            Notify(L"'" + p->name + L"' 접어 뒀어요",
+                   L"끝나면 Win+Alt+Space를 한 번 더: 그동안 띄운 창은 새 더미로 묶고 '" + p->name + L"'(으)로 돌아와요.");
+        }
+        return;
+    }
+    // Done with what came up (or tidying a desk with no pile open): its windows become a pile of their own.
+    if (!desk.empty()) {
+        Pile& pile = CreatePile(cursor);
+        for (HWND h : desk) {
+            WINDOWPLACEMENT wp{sizeof(wp)};
+            GetWindowPlacement(h, &wp);
+            AddMember(pile, h, wp);
+        }
+        Log("interrupt: %zu windows made pile %d", desk.size(), pile.id);
+        Fold(pile);
+    }
+    Pile* back = FindPile(interruptedPile_);
+    interruptedPile_ = 0;
+    if (back && back->folded) {
+        Log("interrupt: back to pile %d", back->id);
+        OnPileClick(*back);
+    }
+}
+
+void App::SetInterruptKey(bool on) {
+    if (on == interruptKey_) return;
+    if (!on) {
+        UnregisterHotKey(main_, kHotkeyInterrupt);
+        interruptKey_ = false;
+        return;
+    }
+    interruptKey_ = RegisterHotKey(main_, kHotkeyInterrupt, MOD_WIN | MOD_ALT | MOD_NOREPEAT, VK_SPACE) != FALSE;
+    if (!interruptKey_) {
+        Log("interrupt: Win+Alt+Space taken (%lu)", GetLastError());
+        Notify(L"끼어들기 키를 쓸 수 없어요", L"Win+Alt+Space를 다른 앱이 쓰고 있어요. 트레이 메뉴의 '잠깐 딴 일'은 그대로 쓸 수 있어요.");
+    }
 }
 
 void App::RemovePile(Pile& pile) {
@@ -1648,6 +1727,8 @@ void App::ShowTrayMenu() {
     int hidden = 0;
     for (auto& p : piles_) hidden += p->HiddenCount();
     std::vector<MenuItem> items = {
+        {kMenuInterrupt, ActivePile() || !interruptedPile_ ? L"잠깐 딴 일" : L"딴 일 끝 · 돌아가기", L"Win+Alt+Space"},
+        {},
         {kMenuOnTop, L"항상 위로", uiHidden_ ? L"기본값" : L"✓"},
         {kMenuHideUi, L"숨기기", uiHidden_ ? L"✓" : L"카드·Sideck 잠시 치우기"},
         {},
@@ -1659,6 +1740,7 @@ void App::ShowTrayMenu() {
     };
     UINT id = ShowMenu(items, pt);
     if (id == kMenuOnTop || id == kMenuHideUi) SetUiHidden(id == kMenuHideUi);
+    else if (id == kMenuInterrupt) Interrupt();
     else if (id == kMenuRestoreAll) RestoreAll();
     else if (id == kMenuStats) ShowStats();
     else if (id == kMenuHelp) ShowSettings();
@@ -2098,6 +2180,9 @@ LRESULT App::HandleMain(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_APP_TITLE: OnTitleChanged((HWND)wp); return 0;
         case WM_APP_FLUSH: Flush(); return 0;
         case WM_APP_BACKGROUND: UpdateBackground(); return 0;
+        case WM_HOTKEY:
+            if (wp == kHotkeyInterrupt) Interrupt();
+            return 0;
         case WM_TIMER:
             if (wp == kTimerVerify) VerifyHidden();
             else if (wp == kTimerIdle) {
