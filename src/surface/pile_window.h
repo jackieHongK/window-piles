@@ -29,6 +29,10 @@ public:
     virtual void OnFileRemove(Pile& pile, int index) = 0;
     // The title text / pencil on the title bar was clicked: quick rename.
     virtual void OnPileRename(Pile& pile) = 0;
+    // The open pile's top tab: "잠깐 딴 일" (or, while away from a pile, "돌아가기"), and the suggestion to
+    // bundle windows opened meanwhile into a pile of their own (`bundle`) or leave them be.
+    virtual void OnInterruptClick() {}
+    virtual void OnStrays(Pile& /*pile*/, bool /*bundle*/) {}
 };
 
 class PileWindow {

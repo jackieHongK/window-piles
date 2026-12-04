@@ -1,5 +1,7 @@
 #include "work_frame.h"
 
+#include <windowsx.h>
+
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -73,7 +75,7 @@ void PaintSolid(HWND h, COLORREF color, COLORREF border = CLR_INVALID, int borde
 
 }  // namespace
 
-WorkFrame::WorkFrame(Pile& pile, PileHost& host) : pile_(pile), host_(host) {
+WorkFrame::WorkFrame(Pile& pile, PileHost& host, bool away) : pile_(pile), host_(host), away_(away) {
     RegisterClasses();
     Build();
 }
@@ -86,6 +88,8 @@ void WorkFrame::Destroy() {
             if (e) DestroyWindow(e);
         if (p.tab) {
             SetWindowLongPtrW(p.tab, GWLP_USERDATA, 0);
+            RemovePropW(p.tab, L"WindowPiles.interrupt");
+            RemovePropW(p.tab, L"WindowPiles.strays");
             DestroyWindow(p.tab);
         }
     }
@@ -109,7 +113,9 @@ void WorkFrame::Build() {
         HMONITOR mon = MonitorFromWindow(m.hwnd, MONITOR_DEFAULTTONEAREST);
         if (std::find(mons.begin(), mons.end(), mon) == mons.end()) mons.push_back(mon);
     }
-    if (mons.empty()) mons.push_back(MonitorFromPoint(pile_.pos, MONITOR_DEFAULTTONEAREST));
+    POINT cursor;
+    GetCursorPos(&cursor);
+    if (mons.empty()) mons.push_back(MonitorFromPoint(away_ ? cursor : pile_.pos, MONITOR_DEFAULTTONEAREST));
 
     for (HMONITOR mon : mons) {
         Part p;
@@ -119,6 +125,7 @@ void WorkFrame::Build() {
         p.monitorRect = mi.rcMonitor;
         p.dpi = DpiForPoint({mi.rcMonitor.left + 1, mi.rcMonitor.top + 1});
         for (auto& e : p.edges) {
+            if (away_) break;  // only the tab
             e = MakeEdge(pile_.color);
             SetWindowLongPtrW(e, GWLP_WNDPROC, (LONG_PTR)&WorkFrame::EdgeProc);
         }
@@ -167,7 +174,7 @@ void WorkFrame::Update() {
                          {r.left, r.bottom - t, r.right, r.bottom},
                          {r.left, r.top + t, r.left + t, r.bottom - t},
                          {r.right - t, r.top + t, r.right, r.bottom - t}};
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 4 && p.edges[i]; ++i) {
             SetWindowLongPtrW(p.edges[i], GWLP_USERDATA, (LONG_PTR)pile_.color);
             SetWindowPos(p.edges[i], HWND_TOPMOST, rects[i].left, rects[i].top, rects[i].right - rects[i].left,
                          rects[i].bottom - rects[i].top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -181,6 +188,7 @@ void WorkFrame::Update() {
 void WorkFrame::RenderTab(Part& p) {
     using namespace theme;
     auto S = [&](int v) { return Scale(v, p.dpi); };
+    p.interruptR = p.strayR = p.strayX = {};
     if (dropMode_) {
         // Bigger, explicit drop target: "drop the window here to add it to this pile".
         int open = 0;
@@ -213,13 +221,18 @@ void WorkFrame::RenderTab(Part& p) {
     }
     int open = 0;
     for (auto& m : pile_.members) open += !m.hidden;
-    std::wstring name = pile_.name;
-    std::wstring status = L"작업 중 · 창 " + std::to_wstring(open) + L"개";
-    std::wstring fold = L"접기 ▴";
+    // Away: "딴 일 중" and the way back. Open: name, count, the bundling offer, "잠깐 딴 일", "접기".
+    std::wstring name = away_ ? L"딴 일 중" : pile_.name;
+    std::wstring status = away_ ? L"'" + pile_.name + L"' 접어 둠" : L"작업 중 · 창 " + std::to_wstring(open) + L"개";
+    std::wstring stray = strays_ > 0 && !away_ ? L"새 창 " + std::to_wstring(strays_) + L"개 따로 묶기" : L"";
+    std::wstring interrupt = away_ ? L"" : L"잠깐 딴 일";
+    std::wstring fold = away_ ? L"돌아가기 ▾" : L"접기 ▴";
     int nameW = std::min<int>(MeasureUiText(name, S(12), true).cx, S(260));
-    int statusW = MeasureUiText(status, S(12), false).cx;
+    int statusW = std::min<int>(MeasureUiText(status, S(12), false).cx, S(260));
+    int strayW = stray.empty() ? 0 : MeasureUiText(stray, S(12), true).cx + S(18) + S(20) + S(8);  // + its ×
+    int interruptW = interrupt.empty() ? 0 : MeasureUiText(interrupt, S(12), true).cx + S(18) + S(6);
     int foldW = MeasureUiText(fold, S(12), true).cx + S(18);
-    int w = S(14) + S(8) + S(8) + nameW + S(10) + statusW + S(12) + foldW + S(6);
+    int w = S(14) + S(8) + S(8) + nameW + S(10) + statusW + S(12) + strayW + interruptW + foldW + S(6);
     int h = S(kTabH), m = S(kTabMargin);
 
     Canvas c(w + 2 * m, h + m);
@@ -230,17 +243,40 @@ void WorkFrame::RenderTab(Part& p) {
     c.FillRoundRect(tab, radius, bg);
     if (hot_) c.StrokeRoundRect({tab.left, tab.top, tab.right, tab.bottom}, radius, S(2), kPrimaryFg);
     COLORREF fg = ContrastText(pile_.color);
+    COLORREF chip = fg == kForeground ? RGB(0, 0, 0) : RGB(255, 255, 255);
     int x = tab.left + S(14);
     // status dot
     c.FillRoundRect({x, h / 2 - S(4), x + S(8), h / 2 + S(4)}, S(4), fg, 230);
     x += S(8) + S(8);
     c.Text(name, {x, 0, x + nameW, h}, fg, S(12), true, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     x += nameW + S(10);
-    c.Text(status, {x, 0, x + statusW, h}, fg, S(12), false, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    c.Text(status, {x, 0, x + statusW, h}, fg, S(12), false, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     x += statusW + S(12);
+    if (strayW) {
+        // Windows opened meanwhile and left out (the key forgotten): an outlined offer, its × to leave them be.
+        RECT r{x, S(5), x + strayW - S(8), h - S(5)};
+        c.FillRoundRect(r, S(8), chip, 25);
+        c.StrokeRoundRect(r, S(8), std::max(1, S(1)), fg, 200);
+        p.strayX = {r.right - S(20), r.top, r.right, r.bottom};
+        p.strayR = {r.left, r.top, p.strayX.left, r.bottom};
+        c.Text(stray, p.strayR, fg, S(12), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        c.Text(L"×", {p.strayX.left - S(4), r.top, p.strayX.right, r.bottom}, fg, S(13), false,
+               DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        x += strayW;
+    }
+    if (interruptW) {
+        p.interruptR = {x, S(5), x + interruptW - S(6), h - S(5)};
+        c.FillRoundRect(p.interruptR, S(8), chip, hover_ ? 70 : 45);
+        c.Text(interrupt, p.interruptR, fg, S(12), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        x += interruptW;
+    }
     RECT foldR{x, S(5), x + foldW, h - S(5)};
-    c.FillRoundRect(foldR, S(8), fg == kForeground ? RGB(0, 0, 0) : RGB(255, 255, 255), hover_ ? 70 : 45);
+    c.FillRoundRect(foldR, S(8), chip, hover_ ? 70 : 45);
     c.Text(fold, foldR, fg, S(12), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    // Where the buttons are (client px, x | y << 16), for the end-to-end test.
+    auto at = [](const RECT& r) { return (HANDLE)(INT_PTR)(IsRectEmpty(&r) ? 0 : MAKELONG((r.left + r.right) / 2, (r.top + r.bottom) / 2)); };
+    SetPropW(p.tab, L"WindowPiles.interrupt", at(p.interruptR));
+    SetPropW(p.tab, L"WindowPiles.strays", at(p.strayR));
 
     const RECT& r = p.monitorRect;
     int tx = (r.left + r.right - w) / 2;
@@ -258,6 +294,12 @@ bool WorkFrame::HitTab(POINT pt) const {
 void WorkFrame::SetHot(bool hot) {
     if (hot == hot_) return;
     hot_ = hot;
+    for (auto& p : parts_) RenderTab(p);
+}
+
+void WorkFrame::SetStrays(int count) {
+    if (count == strays_) return;
+    strays_ = count;
     for (auto& p : parts_) RenderTab(p);
 }
 
@@ -300,8 +342,15 @@ LRESULT CALLBACK WorkFrame::TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             DWORD now = GetTickCount();
             if (now - self->lastClickTick_ > GetDoubleClickTime()) {
                 self->lastClickTick_ = now;
-                // May destroy this frame: nothing may touch `self` afterwards.
-                self->host_.OnPileClick(self->pile_);
+                POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                const Part* part = nullptr;
+                for (auto& p : self->parts_)
+                    if (p.tab == h) part = &p;
+                // Each may destroy this frame: nothing may touch `self` afterwards.
+                if (self->away_ || (part && PtInRect(&part->interruptR, pt))) self->host_.OnInterruptClick();
+                else if (part && PtInRect(&part->strayR, pt)) self->host_.OnStrays(self->pile_, true);
+                else if (part && PtInRect(&part->strayX, pt)) self->host_.OnStrays(self->pile_, false);
+                else self->host_.OnPileClick(self->pile_);
             }
             return 0;
         }

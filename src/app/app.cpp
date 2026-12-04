@@ -292,6 +292,7 @@ App::~App() {
     drag_.reset();
     marks_.reset();
     frame_.reset();
+    away_.reset();
     guide_.reset();
     stats_.reset();
     piles_.clear();
@@ -1192,11 +1193,12 @@ void App::AddMember(Pile& pile, HWND hwnd, const WINDOWPLACEMENT& placement) {
     pile.members.push_back(std::move(m));
 }
 
-std::vector<HWND> App::DeskWindows() {
+std::vector<HWND> App::DeskWindows(bool minimizedToo) {
     std::vector<HWND> out;
     for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {  // front to back
         RECT r;
-        if (!CanPile(h) || IsIconic(h) || PileOf(h) || !GetWindowRect(h, &r) || !HasArea(r)) continue;
+        if (!CanPile(h) || PileOf(h)) continue;
+        if (IsIconic(h) ? !minimizedToo : !GetWindowRect(h, &r) || !HasArea(r)) continue;
         if (UsingTestDataDir() && WindowTitle(h).rfind(L"TW-", 0) != 0) continue;  // tests leave the user's windows be
         out.push_back(h);
     }
@@ -1219,10 +1221,11 @@ void App::Interrupt() {
         Log("interrupt: pile %d folded with %zu more windows", id, desk.size());
         Fold(*active);
         interruptedPile_ = id;
+        UpdateAway();
         if (Pile* p = FindPile(id); p && !interruptTold_) {
             interruptTold_ = true;
             Notify(L"'" + p->name + L"' 접어 뒀어요",
-                   L"끝나면 Win+Alt+Space를 한 번 더: 그동안 띄운 창은 새 더미로 묶고 '" + p->name + L"'(으)로 돌아와요.");
+                   L"끝나면 위쪽 '돌아가기'나 Win+Alt+Space: 그동안 띄운 창은 새 더미로 묶고 '" + p->name + L"'(으)로 돌아와요.");
         }
         return;
     }
@@ -1239,10 +1242,59 @@ void App::Interrupt() {
     }
     Pile* back = FindPile(interruptedPile_);
     interruptedPile_ = 0;
+    UpdateAway();
     if (back && back->folded) {
         Log("interrupt: back to pile %d", back->id);
         OnPileClick(*back);
     }
+}
+
+void App::UpdateAway() {
+    away_.reset();
+    if (uiHidden_ || quitting_ || ActivePile()) return;
+    if (Pile* p = FindPile(interruptedPile_)) away_ = std::make_unique<WorkFrame>(*p, *this, true);
+}
+
+std::vector<HWND> App::Strays() {
+    std::vector<HWND> out;
+    if (!frame_) return out;
+    const double age = UsingTestDataDir() ? 1000 : 2 * 60 * 1000;  // ponytail: fixed age, no focus tracking
+    double now = NowMs();
+    std::map<HWND, double> seen;
+    for (HWND h : DeskWindows()) {
+        if (std::find(deskAtOpen_.begin(), deskAtOpen_.end(), h) != deskAtOpen_.end()) continue;
+        auto it = straySeen_.find(h);
+        double first = it == straySeen_.end() ? now : it->second;
+        seen[h] = first;
+        if (now - first >= age) out.push_back(h);
+    }
+    straySeen_ = std::move(seen);  // closed, minimized or put in a pile: forgotten
+    return out;
+}
+
+void App::UpdateStrays() {
+    if (frame_) frame_->SetStrays((int)Strays().size());
+}
+
+void App::OnStrays(Pile& pile, bool bundle) {
+    std::vector<HWND> strays = Strays();
+    if (strays.empty()) return;
+    int id = pile.id;
+    if (!bundle) {
+        deskAtOpen_.insert(deskAtOpen_.end(), strays.begin(), strays.end());
+    } else {
+        POINT cursor;
+        GetCursorPos(&cursor);
+        Pile& made = CreatePile(cursor);
+        for (HWND h : strays) {
+            WINDOWPLACEMENT wp{sizeof(wp)};
+            GetWindowPlacement(h, &wp);
+            AddMember(made, h, wp);
+        }
+        Log("strays: %zu windows left out of pile %d made pile %d", strays.size(), id, made.id);
+        Fold(made);
+    }
+    if (FindPile(id)) UpdateStrays();
 }
 
 void App::SetInterruptKey(bool on) {
@@ -1261,6 +1313,10 @@ void App::SetInterruptKey(bool on) {
 
 void App::RemovePile(Pile& pile) {
     if (pile.active) frame_.reset();
+    if (pile.id == interruptedPile_) {
+        interruptedPile_ = 0;
+        away_.reset();
+    }
     bool docked = pile.docked;
     piles_.erase(std::remove_if(piles_.begin(), piles_.end(), [&](const auto& p) { return p.get() == &pile; }),
                  piles_.end());
@@ -1472,6 +1528,11 @@ void App::Expand(Pile& pile, bool makeActive) {
         SetTimer(main_, kTimerToFront, 250, nullptr);
         if (!pile.customName) pile.name = AutoName(pile);
         frame_ = std::make_unique<WorkFrame>(pile, *this);
+        // Opening a pile ends any interruption; what is out already isn't offered for bundling later.
+        interruptedPile_ = 0;
+        away_.reset();
+        deskAtOpen_ = DeskWindows(true);
+        straySeen_.clear();
         if (uiHidden_) frame_->Hide();
         else if (organizer_) organizer_->Raise();  // the frame came up on top of it
     } else {
@@ -1494,6 +1555,7 @@ void App::Dissolve(Pile& pile) {
 
 void App::RestoreAll() {
     frame_.reset();
+    away_.reset();
     std::vector<int> ids;
     for (auto& p : piles_) ids.push_back(p->id);
     for (int id : ids) {
@@ -1818,6 +1880,7 @@ void App::SetUiHidden(bool hide) {
         if (hide) frame_->Hide();
         else frame_->Update();
     }
+    UpdateAway();
     for (auto& p : piles_)
         if (hide) p->view->SetVisible(false);
         else if (!p->active) ShowCard(*p);
@@ -1941,6 +2004,7 @@ void App::Quit() {
     RestoreAll();
     if (!WaitForRestores(3000)) ShowStillHidden();  // bounded: a frozen app can't keep us alive
     frame_.reset();
+    away_.reset();
     piles_.clear();
     Journal j;
     j.managerPid = GetCurrentProcessId();
@@ -2258,6 +2322,7 @@ LRESULT App::HandleMain(UINT msg, WPARAM wp, LPARAM lp) {
                 for (HWND h : dead) OnMemberGone(h);
                 UpdateBackground();  // a window of theirs out again, sound started, an app exited
                 UpdateReclaim();  // ends the after-restart window when its time is up
+                UpdateStrays();
             } else if (wp == kTimerToFront) {
                 // A window shown by a late restore would land on top: wait (briefly) until they're in.
                 if (RestoresPending() && ++toFrontWaits_ < 20) {

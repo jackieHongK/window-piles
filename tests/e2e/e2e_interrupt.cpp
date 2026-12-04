@@ -4,7 +4,13 @@
 //   1. pile A (window 1) is open, window 2 is out too            → key: A folds, with window 2 in it
 //   2. something came up: window 3 opens                          → key: window 3 becomes a new pile,
 //                                                                   A opens again (windows 1 and 2)
-//   3. back at A                                                  → key: A folds again, desk clear
+//   3. back at A                                                  → key: A folds again, desk clear,
+//                                                                   a "돌아가기" tab at the top
+//   4. click that tab                                             → A opens again
+//   5. window 4 opens while A is open, the key forgotten          → the tab offers "새 창 1개 따로 묶기";
+//                                                                   a click makes it a pile, A stays open
+//   6. the tab's "잠깐 딴 일" button                               → A folds, like the key
+// Tab buttons are clicked with posted messages at the spots the app publishes (window properties).
 #include "poc_common.h"
 
 #include <string>
@@ -59,6 +65,33 @@ std::vector<HWND> Cards() {
 
 void Key() { PostMessageW(FindWindowW(L"WindowPilesMain", nullptr), WM_HOTKEY, 1, 0); }
 
+HWND Tab() {
+    HWND found = nullptr;
+    EnumWindows([](HWND h, LPARAM lp) -> BOOL {
+        if (IsWindowVisible(h) && WindowClass(h) == L"WindowPilesFrameTab") *(HWND*)lp = h;
+        return TRUE;
+    }, (LPARAM)&found);
+    return found;
+}
+
+// A posted click at the tab's button `prop` ("" = the middle of the tab).
+bool ClickTab(const wchar_t* prop) {
+    HWND tab = Tab();
+    if (!tab) return false;
+    LPARAM at;
+    if (*prop) {
+        at = (LPARAM)(INT_PTR)GetPropW(tab, prop);
+        if (!at) return false;
+    } else {
+        RECT r;
+        GetClientRect(tab, &r);
+        at = MAKELPARAM(r.right / 2, r.bottom / 3);
+    }
+    PostMessageW(tab, WM_LBUTTONDOWN, MK_LBUTTON, at);
+    PostMessageW(tab, WM_LBUTTONUP, 0, at);
+    return true;
+}
+
 }  // namespace
 
 // e2e_interrupt [path\to\WindowPiles.exe]   (default: the exe next to this test)
@@ -81,16 +114,17 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
     }
 
-    HANDLE tw = Launch(g_bin + L"\\TestWindows.exe", L"--normal 3 --seconds 90");
-    HWND w[3] = {};
+    HANDLE tw = Launch(g_bin + L"\\TestWindows.exe", L"--normal 4 --seconds 150");
+    HWND w[4] = {};
     PumpUntil([&] {
-        for (int i = 0; i < 3; ++i) w[i] = FindTopLevelByTitle(L"TW-Normal-" + std::to_wstring(i + 1));
-        return w[0] && w[1] && w[2];
+        for (int i = 0; i < 4; ++i) w[i] = FindTopLevelByTitle(L"TW-Normal-" + std::to_wstring(i + 1));
+        return w[0] && w[1] && w[2] && w[3];
     }, 5000);
-    if (!w[0] || !w[1] || !w[2]) return 2;
-    PumpUntil([&] { return IsWindowVisible(w[0]) && IsWindowVisible(w[1]) && IsWindowVisible(w[2]); }, 3000);
+    if (!w[0] || !w[1] || !w[2] || !w[3]) return 2;
+    PumpUntil([&] { return IsWindowVisible(w[0]) && IsWindowVisible(w[1]) && IsWindowVisible(w[2]) && IsWindowVisible(w[3]); }, 3000);
     PumpFor(300);
     ShowWindow(w[2], SW_HIDE);  // opened later, when something comes up
+    ShowWindow(w[3], SW_HIDE);  // ... and later still, with the key forgotten
 
     RECT work;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
@@ -144,11 +178,38 @@ int wmain(int argc, wchar_t** argv) {
     PumpFor(600);
     Check(again && !IsWindowVisible(w[2]), "3) 키: A가 다시 접힘, 창 3은 그대로 접혀 있음");
     Check(Cards().size() == 2, "3) 카드 둘: A와 끼어든 일");
+    Check(PumpUntil([] { return Tab() != nullptr; }, 2000), "3) 위쪽에 '돌아가기' 탭");
+
+    // 4) the way back with the mouse
+    ClickTab(L"");
+    bool reopened = PumpUntil([&] { return IsWindowVisible(w[0]) && IsWindowVisible(w[1]); }, 3000);
+    PumpFor(600);
+    Check(reopened && !IsWindowVisible(w[2]) && Cards().size() == 1, "4) 탭 클릭: A가 다시 펼쳐짐 (창 3 더미는 카드로)");
+
+    // 5) a window opened while A is open and left out: offered on the tab after a while (checked every 10 s)
+    ShowWindow(w[3], SW_SHOWNA);
+    bool offered = PumpUntil([] { HWND t = Tab(); return t && GetPropW(t, L"WindowPiles.strays") != nullptr; }, 25000);
+    Check(offered, "5) 탭에 '새 창 1개 따로 묶기'");
+    PumpFor(1500);  // long enough to be seen on screen
+    ClickTab(L"WindowPiles.strays");
+    bool bundled = PumpUntil([&] { return !IsWindowVisible(w[3]); }, 3000);
+    PumpFor(600);
+    Check(bundled && IsWindowVisible(w[0]) && IsWindowVisible(w[1]), "5) 클릭: 창 4는 새 더미로 접히고 A는 그대로 펼쳐져 있음");
+    Check(Cards().size() == 2, "5) 카드 둘: 창 3 더미, 창 4 더미");
+    HWND t = Tab();
+    Check(t && !GetPropW(t, L"WindowPiles.strays"), "5) 묶은 뒤 제안이 사라짐");
+
+    // 6) the tab's own interrupt button
+    Check(ClickTab(L"WindowPiles.interrupt"), "6) 탭에 '잠깐 딴 일' 버튼");
+    bool folded = PumpUntil([&] { return !IsWindowVisible(w[0]) && !IsWindowVisible(w[1]); }, 3000);
+    PumpFor(600);
+    Check(folded && Cards().size() == 3, "6) 버튼: A가 접혀 카드 셋");
 
     PostMessageW(FindWindowW(L"WindowPilesMain", nullptr), WM_ENDSESSION, TRUE, 0);
     WaitForSingleObject(app, 5000);
     CloseHandle(app);
-    Check(IsWindowVisible(w[0]) && IsWindowVisible(w[1]) && IsWindowVisible(w[2]), "끝: 앱을 끄면 창이 모두 돌아옴");
+    Check(IsWindowVisible(w[0]) && IsWindowVisible(w[1]) && IsWindowVisible(w[2]) && IsWindowVisible(w[3]),
+          "끝: 앱을 끄면 창이 모두 돌아옴");
     TerminateProcess(tw, 0);
     CloseHandle(tw);
     Print("\n%s (%d failed)\n", g_fail ? "INTERRUPT FAILED" : "INTERRUPT PASSED", g_fail);
