@@ -74,7 +74,7 @@ double BadgeRed(HWND card) {
     int m = S(12);
     POINT c{r.right - m - S(6), r.top + m + S(6)};
     RECT probe{c.x - S(8), c.y - S(2), c.x - S(5), c.y + S(2)};
-    return SampleScreen(probe, RGB(239, 68, 68), 30).bgFraction;
+    return SampleScreen(probe, RGB(0xd6, 0x45, 0x3d), 30).bgFraction;
 }
 
 }  // namespace

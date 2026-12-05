@@ -1,5 +1,7 @@
 #include "canvas.h"
 
+#include "ui/theme.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -298,9 +300,96 @@ void Canvas::ProtectAlpha(const RECT& rIn, F&& draw) {
     }
 }
 
+namespace {
+
+bool FontInstalled(const wchar_t* face) {
+    LOGFONTW lf{};
+    lf.lfCharSet = DEFAULT_CHARSET;
+    wcscpy_s(lf.lfFaceName, face);
+    bool found = false;
+    HDC dc = GetDC(nullptr);
+    EnumFontFamiliesExW(dc, &lf, [](const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM p) -> int {
+        *(bool*)p = true;
+        return 0;
+    }, (LPARAM)&found, 0);
+    ReleaseDC(nullptr, dc);
+    return found;
+}
+
+// Pretendard (SIL OFL 1.1, assets/fonts), embedded in the exe as RCDATA: private to this process (and so not
+// enumerable), so the app looks the same on every PC. Tools that link the canvas without the app's resources fall back.
+bool LoadEmbeddedFonts() {
+    static const bool loaded = [] {
+        bool all = true;
+        for (const wchar_t* name : {L"FONT_PRETENDARD_REGULAR", L"FONT_PRETENDARD_SEMIBOLD"}) {
+            HRSRC res = FindResourceW(nullptr, name, RT_RCDATA);
+            HGLOBAL data = res ? LoadResource(nullptr, res) : nullptr;
+            DWORD count = 0;
+            all &= data && AddFontMemResourceEx(LockResource(data), SizeofResource(nullptr, res), nullptr, &count) && count;
+        }
+        return all;
+    }();
+    return loaded;
+}
+
+bool g_dark = false;
+
+}  // namespace
+
+const wchar_t* theme::UiFontFace() {
+    static const wchar_t* face = LoadEmbeddedFonts() || FontInstalled(L"Pretendard") ? L"Pretendard" : L"Malgun Gothic";
+    return face;
+}
+
+const wchar_t* theme::UiFontFaceBold() {
+    static const wchar_t* face = LoadEmbeddedFonts() || (wcscmp(UiFontFace(), L"Pretendard") == 0 && FontInstalled(L"Pretendard SemiBold"))
+                                     ? L"Pretendard SemiBold"
+                                     : UiFontFace();
+    return face;
+}
+
+bool theme::IsDark() { return g_dark; }
+
+bool theme::SystemPrefersDark() {
+    DWORD light = 1, size = sizeof(light);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                 L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
+    return light == 0;
+}
+
+// The KVM app's tokens (ui/tokens.css): its light values and its dark ones.
+bool theme::ApplyTheme(bool dark) {
+    if (dark == g_dark) return false;
+    g_dark = dark;
+    auto pick = [dark](COLORREF light, COLORREF night) { return dark ? night : light; };
+    kBg = pick(RGB(0xfb, 0xfb, 0xfc), RGB(0x0e, 0x0f, 0x12));
+    kBackground = pick(RGB(0xff, 0xff, 0xff), RGB(0x15, 0x16, 0x1a));
+    kMuted = kHover = pick(RGB(0xf3, 0xf4, 0xf6), RGB(0x1c, 0x1d, 0x22));
+    kActive = pick(RGB(0xeb, 0xec, 0xf0), RGB(0x24, 0x26, 0x2c));
+    kBorder = pick(RGB(0xe4, 0xe5, 0xea), RGB(0x25, 0x27, 0x2e));
+    kBorderStrong = pick(RGB(0xcf, 0xd1, 0xd9), RGB(0x35, 0x38, 0x42));
+    kForeground = pick(RGB(0x17, 0x18, 0x1c), RGB(0xed, 0xee, 0xf2));
+    kSubtleFg = pick(RGB(0x5b, 0x5e, 0x6b), RGB(0xa0, 0xa3, 0xb1));
+    kMutedFg = pick(RGB(0x8b, 0x8e, 0x9b), RGB(0x6c, 0x6f, 0x7d));
+    kPrimary = kRing = pick(RGB(0x4c, 0x5f, 0xd5), RGB(0x72, 0x81, 0xf0));
+    kPrimaryHover = pick(RGB(0x3f, 0x51, 0xc4), RGB(0x87, 0x94, 0xf5));
+    kPrimaryFg = pick(RGB(0xff, 0xff, 0xff), RGB(0x0e, 0x0f, 0x12));
+    kPrimarySoft = pick(RGB(0xec, 0xee, 0xfb), RGB(0x1e, 0x21, 0x40));
+    kPrimarySubtleFg = pick(RGB(0xd6, 0xdb, 0xf7), RGB(0x2b, 0x31, 0x70));
+    kOk = pick(RGB(0x1f, 0x9d, 0x55), RGB(0x3e, 0xcf, 0x8e));
+    kWarn = pick(RGB(0xc9, 0x8a, 0x04), RGB(0xe5, 0xb5, 0x3a));
+    kDanger = pick(RGB(0xd6, 0x45, 0x3d), RGB(0xf0, 0x65, 0x5d));
+    kOkSoft = pick(RGB(0xe6, 0xf5, 0xec), RGB(0x12, 0x29, 0x1f));
+    kWarnSoft = pick(RGB(0xfb, 0xf2, 0xdc), RGB(0x2b, 0x24, 0x11));
+    kDangerSoft = pick(RGB(0xfb, 0xe9, 0xe8), RGB(0x30, 0x16, 0x14));
+    kShadow = pick(RGB(0x0f, 0x11, 0x1a), RGB(0, 0, 0));
+    kShadowGain = dark ? 3.0 : 1.0;
+    return true;
+}
+
 HFONT CreateUiFont(int sizePx, bool bold) {
-    return CreateFontW(-sizePx, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY,
-                       0, L"Malgun Gothic");
+    return CreateFontW(-sizePx, 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY,
+                       0, bold ? theme::UiFontFaceBold() : theme::UiFontFace());
 }
 
 SIZE MeasureUiText(const std::wstring& text, int sizePx, bool bold, int wrapWidth) {
@@ -344,8 +433,8 @@ void Canvas::Text(const std::wstring& text, const RECT& r, COLORREF color, int s
         }
         HGDIOBJ oldBmp = SelectObject(mdc, bmp);
         memset(bits, 0, (size_t)w * h * 4);
-        HFONT font = CreateFontW(-sizePx, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
-                                 ANTIALIASED_QUALITY, 0, L"Malgun Gothic");
+        HFONT font = CreateFontW(-sizePx, 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
+                                 ANTIALIASED_QUALITY, 0, bold ? theme::UiFontFaceBold() : theme::UiFontFace());
         HGDIOBJ oldFont = SelectObject(mdc, font);
         SetBkMode(mdc, TRANSPARENT);
         SetTextColor(mdc, RGB(255, 255, 255));

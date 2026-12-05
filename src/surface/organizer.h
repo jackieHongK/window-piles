@@ -1,12 +1,11 @@
-// The edge organizer (Sideck's organizer; a paid organizer, open to everyone during the beta): a walnut
-// bookmark in the middle of a screen's left or right edge. Hovering it pulls out a tray (the bookmark
-// comes along on its edge) with the piles kept in it; their cards are off the desktop, so the screen
-// stays clear. Like a real tray it has a fixed number of slots, and a pile sits in whichever one it was
-// put in. Cards go in by dragging them onto the bookmark (or "Sideck에 꽂기") and out by dragging them
+// The edge panel (Sideck's organizer): a small tab in the middle of a screen's left or right edge.
+// Hovering it slides out a flat panel (the tab comes along on its edge) with the piles kept in it; their
+// cards are off the desktop, so the screen stays clear. It has a fixed number of slots, and a pile sits in
+// whichever one it was put in. Cards go in by dragging them onto the bookmark (or "Sideck에 꽂기") and out by dragging them
 // off the tray (the card follows the pointer, as it does going in); windows and files dragged onto a
 // card in the tray join that pile. The bookmark itself can be dragged along the edge, to the other
-// side or monitor. Below the piles, memos are Post-it flags whose colored tips stick out of the screen
-// edge even while the tray is put away, pulled from a dispenser below them that turns into a trash can while
+// side or monitor. Below the piles, memos are rows marked with their color, which also shows at the screen
+// edge while the panel is put away; "＋ 새 메모" below them opens a new one and turns into a trash zone while
 // a memo, messenger or clip is carried. At the bottom: the clipboard shelf, then the messenger dock.
 #pragma once
 
@@ -23,22 +22,6 @@
 #include "surface/messenger.h"
 
 namespace wp {
-
-// What the organizer (the drawer and its bookmark) can be made of: walnut, and paid materials, the rarer
-// and costlier further down (all selectable during the beta). Ids are material ids (ui/material.h).
-struct OrganizerMaterial {
-    const wchar_t* name;
-    const char* id;
-};
-inline constexpr OrganizerMaterial kOrganizerMaterials[] = {
-    {L"월넛 원목", "walnut"},  {L"오크 원목", "oak"},     {L"블랙 애시", "black-ash"},
-    {L"헤어라인 알루미늄", "aluminum"}, {L"무광 아크릴", "acrylic"}, {L"그레이 펠트", "felt-gray"},
-    {L"투명 글래스", "clear-glass"}, {L"불투명 아크릴 · 코발트", "acrylic-cobalt"}, {L"글리터 석영", "quartz"},
-    {L"자개", "nacre"}, {L"로즈우드", "rosewood"}, {L"흑단", "ebony"}, {L"오닉스", "onyx"}, {L"다마스커스 강철", "damascus"},
-    // Everyday and playful.
-    {L"블랙앤화이트 체커보드", "checkerboard"}, {L"잔디", "turf"}, {L"용암", "lava"}, {L"붉은 벽돌", "brick"},
-    {L"라탄", "rattan"}, {L"타월", "italy-towel"}, {L"플로럴", "monpe"},
-};
 
 class OrganizerHost {
 public:
@@ -63,7 +46,6 @@ public:
         int yPermille = 500;  // bookmark center, as a share of the monitor's work-area height
         std::wstring monitor;  // device name (\\.\DISPLAY1); empty or unknown → primary monitor
         bool slide = true;     // the tray slides out (240 ms) rather than just appearing
-        std::string material = "walnut";  // one of kOrganizerMaterials
         bool pinned = false;   // the drawer stays out (the pin at the end of its logo row)
     };
 
@@ -83,7 +65,6 @@ public:
     // A window is being dragged while a pile is open: the tray comes out and stays out until the drag ends.
     void OpenForAdd();
     void SetSlide(bool on) { place_.slide = on; }
-    void SetMaterial(const std::string& id);
     bool IsDropTarget(POINT pt) const;  // dropping a card here keeps it in the tray
     // Like a real tray it has a fixed number of slots on a page, as many as fit on the screen (at most five,
     // at least 2), and pages of them side by side, flipped through below the slots. A new page opens when
@@ -107,7 +88,7 @@ private:
     struct Geometry {
         int w = 0, h = 0;
         RECT screen{};          // the tray window
-        int bodyLeft = 0, bodyRight = 0;  // the walnut, without what sticks out toward the desktop
+        int bodyLeft = 0, bodyRight = 0;  // the panel, without what sticks out toward the desktop
         int cardX = 0, slide = 0;
         RECT logo{};
         int slotTop = 0, slots = 0;  // slots: on one page
@@ -183,17 +164,13 @@ private:
     void ShowClipHistory(POINT anchor);
     // The dispenser: a click shoots its sheet out, which flies to where its memo then opens.
     void Launch();
-    struct Flight;
-    void RenderFlight(Flight& f, double t);  // a flying sheet, t 0..1 of the way
-    double NextSheet(double now) const;  // the next sheet coming up out of the slot: 0 .. 1
     void DrawBookmark(Canvas& c, const RECT& r, bool hot, bool body = true);  // body = false: grips and count only
     void DrawPileCard(Canvas& c, const RECT& card, Pile& p, bool hot);
     int CarriedCardLeft(const Geometry& g) const;  // a pile card being dragged in the tray: its left, tray client
     void DrawFlag(Canvas& c, const RECT& flag, const MemoInfo& m, bool hot);
     void DrawTrash(Canvas& c, const RECT& area, double now);
     void EndDrag(POINT client);
-    int Mat() const;       // the material, as an index into kMaterials
-    COLORREF Ink() const;  // labels, grips and lines on it: cream on dark materials, ink on light ones
+    COLORREF Ink() const;  // labels, grips and lines on the panel
     void PresentTray();  // trayCanvas_ where the tray is, or on its way out while it slides
     // Hovering a memo flag: the memo unfolds to the side of the tray (from under it) to be read at a glance.
     void ShowPeek(int memo);
@@ -266,7 +243,7 @@ private:
         bool overTrash = false;  // a memo, messenger or clip over the trash can
         RECT card{};            // where it was drawn last, tray client
     } drag_;
-    // a memo just dropped into the trash: crumpled and dropped in (animation only; the file is already gone)
+    // a memo just dropped into the trash: "휴지통에 버렸어요" shows a moment (the file is already gone)
     double crumpleStart_ = 0;
     RECT crumpleFrom_{};  // the flag, relative to the trash area's top-left
     int hover_ = -1;
@@ -277,19 +254,7 @@ private:
     std::vector<MemoInfo> memos_;
     std::vector<RECT> memoRects_;
     RECT plusRect_{}, memoMoreRect_{}, clipMoreRect_{};
-    // The dispenser: its sheet as last drawn (tray client px), when one was shot out, and that one's flight.
-    RECT sheetRect_{};
-    double launchAt_ = 0;
-    struct Flight {
-        HWND hwnd = nullptr;  // the flying sheet's own window
-        double start = 0;     // 0: landed, its window free for the next one
-        RECT from{}, to{};    // screen
-        std::wstring path;
-    };
-    std::vector<Flight> flights_;  // several may be in the air at once
-    RECT restRect_{};              // the dispenser at rest: hovering it grows it
-    RECT growRect_{};              // the grown dispenser: all of it a click target while hovered
-    double upAt_ = 0;  // hovered since: the dispenser grows from then
+    RECT restRect_{};  // "새 메모"
     // The messenger dock (surface/messenger.h): its apps, their tiles, and what their badges said last.
     std::vector<Messenger> messengers_;
     std::vector<RECT> messengerRects_;

@@ -26,7 +26,6 @@ struct SavedPile {
     std::wstring name;
     bool customName = false;
     COLORREF color = 0;
-    int material = 0;
     bool docked = false;
     int dockOrder = 0;
     POINT pos{};

@@ -139,7 +139,7 @@ void WindowMarks::Place(HWND target) {
         int w = m.size.cx, h = m.size.cy, rad = Scale(kTabRadius, dpi);
         Canvas c(w, h);
         c.Clear();
-        c.FillRoundRect({0, -h, w, h}, rad, theme::Mix(m.color, RGB(0, 0, 0), 0.35));
+        c.FillRoundRect({0, -h, w, h}, rad, theme::Mix(m.color, theme::kInk, 0.35));
         c.FillRoundRect({1, -h, w - 1, h - 1}, std::max(1, rad - 1), m.color);
         c.Present(m.hwnd, pos, kTabAlpha);
         m.pos = pos;

@@ -116,6 +116,7 @@ private:
     // Displays are changing (plugged in one by one after sleep, unplugged, rearranged): re-check once they
     // pause, then once a second for a few seconds while they settle.
     void DisplaysChanging();
+    void OnThemeChanged();             // Windows switched between light and dark app mode
     void DisplaySettleTick();
     void EndSessionNow();              // logoff/shutdown/update: state already saved; exit without blocking
     void ShowStillHidden();            // fallback when a restore is stuck on a frozen app

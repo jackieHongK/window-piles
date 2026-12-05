@@ -78,7 +78,7 @@ private:
 // Fits an image of size (w,h) into box, preserving aspect ratio (centered).
 RECT FitRect(int w, int h, const RECT& box);
 
-// UI font (Malgun Gothic) at a pixel size; caller deletes.
+// UI font (theme::UiFontFace) at a pixel size; caller deletes.
 HFONT CreateUiFont(int sizePx, bool bold);
 // Measures text without a Canvas (e.g. to size a window before drawing it).
 SIZE MeasureUiText(const std::wstring& text, int sizePx, bool bold, int wrapWidth = 0);

@@ -11,6 +11,7 @@
 #include <string>
 
 #include "app/app.h"
+#include "ui/theme.h"
 #include "common/win_util.h"
 #include "recovery/journal.h"
 
@@ -136,6 +137,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     int rc;
     {
+        // Before anything is drawn. WINDOWPILES_THEME=dark|light pins it (screenshots, tests).
+        wchar_t pin[8] = {};
+        GetEnvironmentVariableW(L"WINDOWPILES_THEME", pin, 8);
+        wp::theme::ApplyTheme(*pin ? wcscmp(pin, L"dark") == 0 : wp::theme::SystemPrefersDark());
         wp::App app;
         rc = app.Run();
     }

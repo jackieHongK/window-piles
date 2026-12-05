@@ -18,6 +18,8 @@ int OpenMemoCount();
 // Called after a memo window saved its file (a title may have changed: its flag shows it right away).
 void OnMemoSaved(std::function<void()> handler);
 void RefreshMemoTabs();
+// The theme changed: open memos take its colors.
+void RestyleMemoWindows();
 // A list's "- " shown as a round bullet "• " (the file keeps "- " either way); the open memos follow.
 void SetMemoRoundBullets(bool round);
 bool MemoRoundBullets();  // a memo's flag color changed: the open windows' color tabs follow

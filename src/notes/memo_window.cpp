@@ -32,9 +32,6 @@ constexpr int kTabW = 24, kTabH = 26;  // the color tab, as big as the memo's fl
 constexpr LONG kTwips[] = {220, 340, 280, 240, 220, 220, 220, 220};
 constexpr LONG kBoxTwips = 260;  // a to-do's box, a little bigger than the text so it is easy to hit
 constexpr LONG kIndentTwips = 320;  // one level of a nested list (a tab), about two characters
-const COLORREF kPaper = RGB(255, 252, 240);  // a note's warm paper
-const COLORREF kBand = RGB(246, 238, 228);    // cream, as on the organizer
-const COLORREF kLink = RGB(51, 126, 169);     // the blue of the pile colors
 constexpr wchar_t kSymbolFont[] = L"Segoe UI Symbol";
 
 enum Button { kBtnNone, kBtnFolder, kBtnClose, kBtnTasks };
@@ -141,9 +138,11 @@ void StyleLine(Memo& m, LONG a, LONG b, std::wstring_view line) {
     cf.cbSize = sizeof(cf);
     cf.dwMask = CFM_SIZE | CFM_BOLD | CFM_COLOR | CFM_FACE | CFM_LINK | CFM_UNDERLINE | CFM_STRIKEOUT;
     cf.yHeight = kTwips[(int)info.kind];
-    cf.dwEffects = (heading ? CFE_BOLD : 0) | (done ? CFE_STRIKEOUT : 0);  // a done to-do: struck through, quieter
+    // Headings in the bold face where there is one (Pretendard SemiBold), else bold of the regular one.
+    bool boldFace = heading && wcscmp(UiFontFaceBold(), kFont) != 0;
+    cf.dwEffects = (heading && !boldFace ? CFE_BOLD : 0) | (done ? CFE_STRIKEOUT : 0);  // a done to-do: struck through, quieter
     cf.crTextColor = done ? kMutedFg : kForeground;
-    wcscpy_s(cf.szFaceName, kFont);
+    wcscpy_s(cf.szFaceName, boldFace ? UiFontFaceBold() : kFont);
     Format(m, a, b + 1, cf);  // with the paragraph mark, so an empty heading line is already big
     PARAFORMAT2 pf{};
     pf.cbSize = sizeof(pf);
@@ -155,12 +154,12 @@ void StyleLine(Memo& m, LONG a, LONG b, std::wstring_view line) {
     for (int i = 0; i < pf.cTabCount; ++i) pf.rgxTabs[i] = (i + 1) * kIndentTwips;
     pf.dxOffset = info.indent * kIndentTwips;
     SendMessageW(m.edit, EM_SETPARAFORMAT, 0, (LPARAM)&pf);
-    if (task) {  // the box: a symbol a little bigger than the text, walnut once checked
+    if (task) {  // the box: a symbol a little bigger than the text, the accent once checked
         CHARFORMAT2W box{};
         box.cbSize = sizeof(box);
         box.dwMask = CFM_SIZE | CFM_COLOR | CFM_FACE | CFM_STRIKEOUT;
         box.yHeight = kBoxTwips;
-        box.crTextColor = done ? kBrand : kSubtleFg;
+        box.crTextColor = done ? kPrimary : kSubtleFg;
         wcscpy_s(box.szFaceName, kSymbolFont);
         Format(m, a + info.indent, a + info.indent + 1, box);
     } else if (info.markerLen) {  // the marker stays in the text (it is the file format), drawn quieter
@@ -173,7 +172,7 @@ void StyleLine(Memo& m, LONG a, LONG b, std::wstring_view line) {
         link.cbSize = sizeof(link);
         link.dwMask = CFM_LINK | CFM_UNDERLINE | CFM_COLOR;
         link.dwEffects = CFE_LINK | CFE_UNDERLINE;
-        link.crTextColor = kLink;
+        link.crTextColor = theme::kPrimary;
         Format(m, a + (LONG)s, a + (LONG)e, link);
     }
 }
@@ -618,9 +617,9 @@ void Paint(Memo& m, HDC dc) {
     RECT rc;
     GetClientRect(m.hwnd, &rc);
     Canvas c(rc.right, rc.bottom);
-    c.FillRoundRect(rc, 0, kPaper);
+    c.FillRoundRect(rc, 0, theme::kBackground);
     RECT band{0, 0, rc.right, S(kHeaderH)};
-    c.FillRoundRect(band, 0, kBand);
+    c.FillRoundRect(band, 0, theme::kBg);
     wchar_t title[128] = {};
     GetWindowTextW(m.hwnd, title, 128);
     RECT tr{S(kPad), 0, ButtonRect(m, kBtnTasks).left - S(6), band.bottom};
@@ -632,7 +631,7 @@ void Paint(Memo& m, HDC dc) {
     } buttons[] = {{kBtnTasks, 0xE73A, 13}, {kBtnFolder, 0xE838, 13}, {kBtnClose, 0xE8BB, 10}};  // CheckboxComposite, FolderOpen, ChromeClose
     for (auto& btn : buttons) {
         RECT b = ButtonRect(m, btn.which);
-        c.FillRoundRect(b, S(kRadiusSm), m.hoverBtn == btn.which ? Mix(kBand, kForeground, 0.08) : kBand);
+        c.FillRoundRect(b, S(kRadiusSm), m.hoverBtn == btn.which ? Mix(theme::kBg, kForeground, 0.08) : theme::kBg);
         c.Glyph(btn.glyph, b, kSubtleFg, S(btn.size));
     }
     if (!HasDwmRoundedCorners()) c.StrokeRoundRect(rc, 0, 1, kBorder);
@@ -798,7 +797,7 @@ HWND OpenMemoWindow(const std::wstring& path, POINT anchor, const RECT* at) {
     if (!g_richProc) g_richProc = (WNDPROC)GetWindowLongPtrW(m->edit, GWLP_WNDPROC);
     SetWindowLongPtrW(m->edit, GWLP_WNDPROC, (LONG_PTR)EditProc);
     SendMessageW(m->edit, EM_EXLIMITTEXT, 0, 4 << 20);  // the default is 32K characters
-    SendMessageW(m->edit, EM_SETBKGNDCOLOR, 0, kPaper);
+    SendMessageW(m->edit, EM_SETBKGNDCOLOR, 0, theme::kBackground);
     CHARFORMAT2W cf{};
     cf.cbSize = sizeof(cf);
     cf.dwMask = CFM_SIZE | CFM_COLOR | CFM_FACE;
@@ -856,6 +855,15 @@ void RefreshMemoTabs() {
     for (Memo* m : g_memos) {
         m->color = CLR_INVALID;  // read again
         PlaceTab(*m);
+    }
+}
+
+void RestyleMemoWindows() {
+    for (Memo* m : g_memos) {
+        SendMessageW(m->edit, EM_SETBKGNDCOLOR, 0, theme::kBackground);
+        std::wstring text = GetText(m->edit);
+        Restyle(*m, text, 0, text.size());
+        RedrawWindow(m->hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
     }
 }
 

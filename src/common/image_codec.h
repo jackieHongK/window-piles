@@ -1,5 +1,4 @@
-// Images in the formats Windows decodes itself (WIC: PNG, JPEG, ...): the clipboard's pictures and the
-// material scans embedded in the exe.
+// Images in the formats Windows decodes itself (WIC: PNG, JPEG, ...): the clipboard's pictures.
 #pragma once
 
 #include <windows.h>

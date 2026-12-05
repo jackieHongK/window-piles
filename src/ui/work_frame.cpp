@@ -200,16 +200,16 @@ void WorkFrame::RenderTab(Part& p) {
         Canvas c(w + 2 * m, lane + h + m);
         int radius = S(12);
         RECT card{m, -radius, m + w, lane + h};  // reaches up off the screen: only its bottom corners round
-        COLORREF bg = hot_ ? Mix(pile_.color, RGB(0, 0, 0), 0.18) : pile_.color;
-        c.Shadow({card.left, 0, card.right, card.bottom}, radius, S(12), S(4), hot_ ? 110 : 80);
-        c.FillRoundRect(card, radius, bg);
-        COLORREF fg = ContrastText(pile_.color);
+        // A drop zone: the surface, the accent's dashed outline; filled soft accent while a window is over it.
+        c.Shadow({card.left, 0, card.right, card.bottom}, radius, S(16), S(4), Shade(hot_ ? 40 : 26), kShadow);
+        c.FillRoundRect(card, radius, hot_ ? kPrimarySoft : kBackground);
+        c.StrokeRoundRect(card, radius, 1, kBorder);
         RECT inner{card.left + S(5), lane + S(5), card.right - S(5), card.bottom - S(5)};
-        if (hot_) c.StrokeRoundRect(inner, S(9), S(2), fg, 230);
-        else c.DashedRoundRect(inner, S(9), std::max(1, S(1) + S(1) / 2), S(6), S(4), fg, 170);
-        c.Text(title, {inner.left + S(10), lane + S(11), inner.right - S(10), lane + S(11) + S(24)}, fg, S(16), true,
-               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        c.Text(sub, {inner.left + S(10), lane + S(36), inner.right - S(10), lane + S(36) + S(18)}, fg, S(12), false,
+        if (hot_) c.StrokeRoundRect(inner, S(kRadius), S(2), kPrimary);
+        else c.DashedRoundRect(inner, S(kRadius), std::max(1, S(1) + S(1) / 2), S(6), S(4), kPrimary, 170);
+        c.Text(title, {inner.left + S(10), lane + S(11), inner.right - S(10), lane + S(11) + S(24)}, hot_ ? kPrimary : kForeground,
+               S(kTextLg), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        c.Text(sub, {inner.left + S(10), lane + S(36), inner.right - S(10), lane + S(36) + S(18)}, kSubtleFg, S(kTextSm), false,
                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         const RECT& r = p.monitorRect;
         int tx = (r.left + r.right - w) / 2;
@@ -238,39 +238,43 @@ void WorkFrame::RenderTab(Part& p) {
     Canvas c(w + 2 * m, h + m);
     int radius = S(10);
     RECT tab{m, -radius, m + w, h};  // extends above the screen: only the bottom corners are round
-    COLORREF bg = hover_ ? Mix(pile_.color, RGB(0, 0, 0), 0.12) : pile_.color;
-    c.Shadow({tab.left, 0, tab.right, tab.bottom}, radius, S(8), S(2), 70);
-    c.FillRoundRect(tab, radius, bg);
-    if (hot_) c.StrokeRoundRect({tab.left, tab.top, tab.right, tab.bottom}, radius, S(2), kPrimaryFg);
-    COLORREF fg = ContrastText(pile_.color);
-    COLORREF chip = fg == kForeground ? RGB(0, 0, 0) : RGB(255, 255, 255);
+    // The surface with a border; the pile's color only as the dot. The way back (away) is the screen's
+    // one accent button; the others are secondary.
+    c.Shadow({tab.left, 0, tab.right, tab.bottom}, radius, S(10), S(2), Shade(hover_ ? 40 : 26), kShadow);
+    c.FillRoundRect(tab, radius, kBackground);
+    c.StrokeRoundRect(tab, radius, hot_ ? S(2) : 1, hot_ ? kPrimary : kBorder);
     int x = tab.left + S(14);
-    // status dot
-    c.FillRoundRect({x, h / 2 - S(4), x + S(8), h / 2 + S(4)}, S(4), fg, 230);
+    c.FillRoundRect({x, h / 2 - S(4), x + S(8), h / 2 + S(4)}, S(4), away_ ? kMutedFg : pile_.color);
     x += S(8) + S(8);
-    c.Text(name, {x, 0, x + nameW, h}, fg, S(12), true, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    c.Text(name, {x, 0, x + nameW, h}, kForeground, S(12), true, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     x += nameW + S(8);
-    if (countW) {  // how many windows are out: a round badge in the tab's text color
+    if (countW) {  // how many windows are out: a count pill
         int bw = countW - S(8), bh = S(18);
         RECT b{x, (h - bh) / 2, x + bw, (h + bh) / 2};
-        c.FillRoundRect(b, bh / 2, fg, 230);
-        c.Text(count, b, bg, S(11), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        c.FillRoundRect(b, bh / 2, kActive);
+        c.Text(count, b, kSubtleFg, S(11), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         x += countW;
     }
     if (statusW) {
-        c.Text(status, {x, 0, x + statusW - S(10), h}, fg, S(12), false, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        c.Text(status, {x, 0, x + statusW - S(10), h}, kSubtleFg, S(12), false, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         x += statusW;
     }
     x += S(4);
     if (interruptW) {
         p.interruptR = {x, S(5), x + interruptW - S(6), h - S(5)};
-        c.FillRoundRect(p.interruptR, S(8), chip, hover_ ? 70 : 45);
-        c.Text(interrupt, p.interruptR, fg, S(12), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        c.FillRoundRect(p.interruptR, S(kRadius), hover_ ? kMuted : kBackground);
+        c.StrokeRoundRect(p.interruptR, S(kRadius), 1, kBorderStrong);
+        c.Text(interrupt, p.interruptR, kForeground, S(12), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         x += interruptW;
     }
     RECT foldR{x, S(5), x + foldW, h - S(5)};
-    c.FillRoundRect(foldR, S(8), chip, hover_ ? 70 : 45);
-    c.Text(fold, foldR, fg, S(12), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (away_) {
+        c.FillRoundRect(foldR, S(kRadius), hover_ ? kPrimaryHover : kPrimary);
+        c.Text(fold, foldR, kPrimaryFg, S(12), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    } else {
+        c.FillRoundRect(foldR, S(kRadius), hover_ ? kMuted : kBackground);
+        c.Text(fold, foldR, kSubtleFg, S(12), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
     // Where the buttons are (client px, x | y << 16), for the end-to-end test.
     auto at = [](const RECT& r) { return (HANDLE)(INT_PTR)(IsRectEmpty(&r) ? 0 : MAKELONG((r.left + r.right) / 2, (r.top + r.bottom) / 2)); };
     SetPropW(p.tab, L"WindowPiles.interrupt", at(p.interruptR));
@@ -365,7 +369,7 @@ LRESULT CALLBACK GhostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_ERASEBKGND) return 1;
     if (msg == WM_PAINT) {
         COLORREF c = (COLORREF)GetWindowLongPtrW(h, GWLP_USERDATA);
-        PaintSolid(h, theme::Mix(c, RGB(255, 255, 255), 0.82), c, 2);
+        PaintSolid(h, theme::Mix(c, theme::kBackground, 0.82), c, 2);
         return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);

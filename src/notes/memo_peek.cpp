@@ -49,9 +49,9 @@ std::unique_ptr<Canvas> RenderMemoPeek(const std::wstring& path, COLORREF color,
     int w = S(kMemoPeekW);
     auto canvas = std::make_unique<Canvas>(w, h);
     Canvas& c = *canvas;
-    c.FillRoundRect({0, 0, w, h}, S(3), RGB(252, 250, 244));  // the flags' paper
-    c.FillRoundRect({0, 0, w, S(6)}, 0, color);                // its flag's color along the top
-    c.StrokeRoundRect({0, 0, w, h}, S(3), 1, RGB(214, 204, 186));
+    c.FillRoundRect({0, 0, w, h}, S(theme::kRadiusLg), kBackground);
+    c.FillRoundRect({S(12), S(10), S(12) + S(16), S(10) + S(3)}, S(2), color);  // the memo's color as a short bar
+    c.StrokeRoundRect({0, 0, w, h}, S(theme::kRadiusLg), 1, kBorder);
     int y = S(6) + S(12);
     for (const Line& l : lines) {
         int lh = S(l.size) + S(l.bold ? 10 : 7);

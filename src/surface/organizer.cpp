@@ -15,12 +15,13 @@
 #include "ui/list_popup.h"
 #include "notes/memo_store.h"
 #include "notes/memo_window.h"
-#include "ui/material.h"
 #include "ui/menu.h"
 #include "ui/theme.h"
 #include "ui/wordmark.h"
 
 namespace wp {
+
+static void DrawWell(Canvas& c, const RECT& t, int r, int px);  // an empty slot, sunk into the panel
 
 namespace {
 
@@ -46,31 +47,24 @@ constexpr int kItemDock = 2999, kItemMessenger = 3000;  // the dock's row; + ind
 constexpr int kItemClip = 4000;                         // + index: an item on the clipboard shelf
 constexpr int kTile = 44;                               // a messenger's (and a clip's) tile
 constexpr UINT kNoticeMs = 1800;                        // a notice over a row of tiles
-constexpr double kGrowMs = 160;  // hovered, the dispenser grows over the sections below this fast
-constexpr double kNextMs = 300;  // one shot out, the next sheet comes up out of the slot this long
-constexpr double kFlyMs = 460;   // ... while the one shot out flies to where its memo opens
 bool IsMessenger(int item) { return item >= kItemMessenger && item < kItemClip; }
 bool IsClip(int item) { return item >= kItemClip; }
 constexpr int kPin = 28;  // the pin button at the end of the logo row
 constexpr int kLift = 10;            // a hovered card slides this far out of the tray
 constexpr double kHideAfterMs = 350;  // the pointer left the bookmark and tray this long ago: put it away
-constexpr UINT_PTR kTimerWatch = 1, kTimerOpen = 2, kTimerAnim = 3, kTimerFiles = 4, kTimerPeek = 6, kTimerNotice = 7, kTimerSheet = 8, kTimerFly = 9, kTimerEdge = 10, kTimerFlip = 11;
+constexpr UINT_PTR kTimerWatch = 1, kTimerOpen = 2, kTimerAnim = 3, kTimerFiles = 4, kTimerPeek = 6, kTimerNotice = 7, kTimerEdge = 10, kTimerFlip = 11;
 constexpr double kSlideMs = 240;    // the brand motion: 240 ms ease-out
 constexpr double kSlideInMs = 200;  // folding back in, a little quicker
 constexpr UINT kOpenDelayMs = 120;  // resting on the bookmark this long opens the drawer
 constexpr double kPeekMs = 160;   // a memo unfolding from under the tray
-// Crumpling a memo into the trash: it is slowly crushed into a ball until kBallAt, falls in until kLandAt
-// (the lid starts shutting at kShutAt), then the can settles.
-constexpr double kCrumpleMs = 1050, kBallAt = 0.62, kShutAt = 0.79, kLandAt = 0.82;
+// After a drop on the trash, "휴지통에 버렸어요" shows this long.
+constexpr double kCrumpleMs = 900;
 constexpr wchar_t kHandleClass[] = L"WindowPilesOrganizerHandle";
 constexpr wchar_t kTrayClass[] = L"WindowPilesOrganizerTray";
 constexpr wchar_t kFlagsClass[] = L"WindowPilesOrganizerFlags";
 constexpr wchar_t kPeekClass[] = L"WindowPilesOrganizerPeek";
-constexpr wchar_t kFlyClass[] = L"WindowPilesOrganizerFlight";
 constexpr wchar_t kLandingClass[] = L"WindowPilesOrganizerLanding";
 constexpr wchar_t kStandInClass[] = L"WindowPilesOrganizerStandIn";
-const COLORREF kCream = RGB(246, 238, 228);
-const COLORREF kFlagPaper = RGB(252, 250, 244);
 constexpr const MemoColor* kFlagColors = kMemoColors;  // notes/memo_store.h
 constexpr int kFlagColorCount = kMemoColorCount;
 
@@ -153,7 +147,6 @@ Organizer::Organizer(OrganizerHost& host, const Place& place) : host_(host), pla
 Organizer::~Organizer() {
     *alive_ = false;
     OnMemoSaved(nullptr);
-    for (Flight& f : flights_) DestroyWindow(f.hwnd);
     for (HWND h : {handle_, tray_, flags_, peek_, landing_, standIn_})
         if (h) {
             SetWindowLongPtrW(h, GWLP_USERDATA, 0);
@@ -228,11 +221,11 @@ void Organizer::ShowLanding(POINT c) {
     // A line along that whole edge says which screen and side; a dashed bookmark says where on it.
     Canvas canvas(w, workH);
     int line = S(3);
-    canvas.FillRoundRect(p.right ? RECT{w - line, 0, w, workH} : RECT{0, 0, line, workH}, 0, theme::kBrand, 110);
+    canvas.FillRoundRect(p.right ? RECT{w - line, 0, w, workH} : RECT{0, 0, line, workH}, 0, theme::kPrimary, 110);
     int r = S(7);
     RECT b = p.right ? RECT{0, cy - h / 2, w + r, cy + h / 2} : RECT{-r, cy - h / 2, w, cy + h / 2};
-    canvas.FillRoundRect(b, r, theme::kBrand, 120);
-    canvas.DashedRoundRect(b, r, S(2), S(6), S(4), theme::kBrand, 255);
+    canvas.FillRoundRect(b, r, theme::kPrimary, 120);
+    canvas.DashedRoundRect(b, r, S(2), S(6), S(4), theme::kPrimary, 255);
     int x = p.right ? work.right - w : work.left;
     canvas.Present(landing_, {x, work.top});
     SetWindowPos(landing_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -271,19 +264,8 @@ void Organizer::BeginMoveFromTray() {
 
 RECT Organizer::HandleRect() const { return handleRect_; }
 
-int Organizer::Mat() const {
-    // One that is no longer offered (a removed material, an unknown id) is the walnut.
-    for (const OrganizerMaterial& m : kOrganizerMaterials)
-        if (place_.material == m.id) return MaterialFromId(m.id);
-    return MaterialFromId("walnut");
-}
-
-COLORREF Organizer::Ink() const { return kMaterials[Mat()].dark ? kCream : RGB(58, 50, 42); }
-
-void Organizer::SetMaterial(const std::string& id) {
-    place_.material = id;
-    Refresh();
-}
+// Labels, grips and lines on the panel.
+COLORREF Organizer::Ink() const { return theme::kSubtleFg; }
 
 int Organizer::SlotsPerPage() const {
     auto S = [this](int v) { return Scale(v, dpi_); };
@@ -482,20 +464,22 @@ void Organizer::SetVisible(bool show) {
     if (show) Raise();
 }
 
-// The walnut bookmark: rounded toward the desktop, flush on the other side, with grip ridges.
+// The handle on the screen edge: a surface tab, rounded toward the desktop, flush on the other side, three grip
+// dots and the number of piles in the panel.
 void Organizer::DrawBookmark(Canvas& c, const RECT& b, bool hot, bool body) {
+    using namespace theme;
     auto S = [this](int v) { return Scale(v, dpi_); };
-    int w = b.right - b.left, h = b.bottom - b.top, r = S(7);
+    int w = b.right - b.left, h = b.bottom - b.top, r = S(kRadius);
     if (body) {
         RECT shape = place_.right ? RECT{b.left, b.top, b.right + r, b.bottom} : RECT{b.left - r, b.top, b.right, b.bottom};
-        FillMaterial(c, shape, r, Mat(), dpi_);
-        if (hot) c.FillRoundRect(shape, r, RGB(255, 255, 255), 30);
+        c.FillRoundRect(shape, r, hot ? kMuted : kBackground);
+        c.StrokeRoundRect(shape, r, 1, hot ? kBorderStrong : kBorder);
     }
-    int gx = place_.right ? b.left + S(5) : b.right - S(10);
+    int gx = b.left + (w - S(3)) / 2 + (place_.right ? S(1) : -S(1));
     for (int i = -1; i <= 1; ++i)
-        c.FillRoundRect({gx, b.top + h / 2 + i * S(6) - S(1), gx + S(5), b.top + h / 2 + i * S(6) + S(1)}, S(1), Ink(), 200);
+        c.FillRoundRect({gx, b.top + h / 2 + i * S(6) - S(1), gx + S(3), b.top + h / 2 + i * S(6) + S(2)}, S(2), kMutedFg);
     size_t n = host_.OrganizerPiles().size();
-    if (n) c.Text(std::to_wstring(n), {b.left, b.top + S(8), b.left + w, b.top + S(22)}, Ink(), S(10), true,
+    if (n) c.Text(std::to_wstring(n), {b.left, b.top + S(8), b.left + w, b.top + S(22)}, kSubtleFg, S(kTextXs), true,
                   DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
@@ -536,123 +520,70 @@ void Organizer::RenderFlags() {
 void Organizer::DrawPileCard(Canvas& c, const RECT& card, Pile& p, bool hot) {
     using namespace theme;
     auto S = [this](int v) { return Scale(v, dpi_); };
-    int r = S(1);  // a sheet of paper: barely rounded
-    c.Shadow(card, r, S(hot ? 10 : 6), S(2), hot ? 90 : 60, RGB(20, 10, 4));
-    FillMaterial(c, card, r, p.material, dpi_);
+    int r = S(kRadius);
+    if (hot) c.Shadow(card, r, S(12), S(3), Shade(30), kShadow);
+    c.FillRoundRect(card, r, kBackground);
     RECT head{card.left, card.top, card.right, card.top + S(kCardHeader)};
-    c.FillRoundRect(head, r, p.color);
-    c.FillRoundRect({head.left, head.bottom - r, head.right, head.bottom}, 0, p.color);
-    COLORREF on = ContrastText(p.color);
     int n = (int)p.members.size(), hidden = p.HiddenCount();
     std::wstring count = n ? (hidden == n ? std::to_wstring(n) : std::to_wstring(n - hidden) + L"/" + std::to_wstring(n))
                            : (!p.files.empty() ? L"파일 " + std::to_wstring(p.files.size())
                                                : L"닫힌 창 " + std::to_wstring(p.missing.size()));
-    SIZE cs = c.MeasureText(count, S(11), true);
-    RECT pill{head.right - S(8) - cs.cx - S(12), head.top + S(5), head.right - S(8), head.bottom - S(5)};
-    c.FillRoundRect(pill, S(8), on == kForeground ? RGB(0, 0, 0) : RGB(255, 255, 255), 40);
-    c.Text(count, pill, on, S(11), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    c.Text(p.name, {head.left + S(10), head.top, pill.left - S(6), head.bottom}, on, S(12), true,
+    SIZE cs = c.MeasureText(count, S(kTextXs), true);
+    RECT pill{head.right - S(8) - cs.cx - S(12), head.top + S(6), head.right - S(8), head.bottom - S(3)};
+    c.FillRoundRect(pill, (pill.bottom - pill.top) / 2, kActive);
+    c.Text(count, pill, kSubtleFg, S(kTextXs), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    int dy = (head.top + S(3) + head.bottom) / 2;
+    c.FillRoundRect({head.left + S(10), dy - S(3), head.left + S(16), dy + S(3)}, S(3), p.color);
+    c.Text(p.name, {head.left + S(22), head.top + S(3), pill.left - S(6), head.bottom}, kForeground, S(kTextSm), true,
            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     // The front window's top strip, as on the card; otherwise what else the pile holds.
-    RECT strip{card.left + S(8), head.bottom + S(6), card.right - S(8), card.bottom - S(6)};
+    RECT strip{card.left + S(8), head.bottom + S(4), card.right - S(8), card.bottom - S(8)};
     auto front = p.FrontToBack(1);
     if (!front.empty() && !front[0]->snapshot.empty()) {
-        c.FillRoundRect(strip, r, kMuted);
-        c.DrawImage(TopPart(front[0]->snapshot, strip.right - strip.left, strip.bottom - strip.top), strip, r);
-        c.StrokeRoundRect(strip, r, 1, kBorder);
+        c.FillRoundRect(strip, S(kRadiusSm), kMuted);
+        c.DrawImage(TopPart(front[0]->snapshot, strip.right - strip.left, strip.bottom - strip.top), strip, S(kRadiusSm));
+        c.StrokeRoundRect(strip, S(kRadiusSm), 1, kBorder);
     } else {
-        bool dark = kMaterials[ClampMaterial(p.material)].dark;
         std::wstring t = !p.files.empty() ? L"함께 열 파일 " + std::to_wstring(p.files.size()) + L"개"
                          : !p.missing.empty() ? L"다시 열어야 할 창 " + std::to_wstring(p.missing.size()) + L"개"
                                               : L"창 " + std::to_wstring(n) + L"개";
-        if (kMaterials[ClampMaterial(p.material)].translucent) c.FillRoundRect(strip, r, RGB(250, 251, 253));
-        c.Text(t, strip, dark ? RGB(228, 220, 209) : kSubtleFg, S(12), false, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        c.Text(t, {strip.left + S(2), strip.top, strip.right, strip.bottom}, kMutedFg, S(kTextSm), false,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     }
-    if (hot) c.StrokeRoundRect(card, r, S(2), Ink());
+    c.StrokeRoundRect(card, r, hot ? S(1) + S(1) / 2 : 1, hot ? kBorderStrong : kBorder);
 }
 
-// A Post-it index flag: a paper label with the memo's title in the middle of its height, and the colored
-// tip at the end that sticks out toward the desktop.
+// A memo row: its color as a short bar at the edge toward the desktop (it sticks out past the panel there, and
+// out of the screen edge while the panel is put away), the title in the middle of its height.
 void Organizer::DrawFlag(Canvas& c, const RECT& flag, const MemoInfo& m, bool hot) {
     using namespace theme;
     auto S = [this](int v) { return Scale(v, dpi_); };
-    c.Shadow(flag, S(2), S(hot ? 8 : 4), S(1), hot ? 80 : 50, RGB(20, 10, 4));
-    RECT tip = place_.right ? RECT{flag.left, flag.top, flag.left + S(kFlagTip), flag.bottom}
-                            : RECT{flag.right - S(kFlagTip), flag.top, flag.right, flag.bottom};
-    RECT label = place_.right ? RECT{tip.right - S(2), flag.top, flag.right, flag.bottom}
-                              : RECT{flag.left, flag.top, tip.left + S(2), flag.bottom};
-    c.FillRoundRect(label, S(2), kFlagPaper);
+    RECT tip = place_.right ? RECT{flag.left, flag.top + S(4), flag.left + S(kFlagTip), flag.bottom - S(4)}
+                            : RECT{flag.right - S(kFlagTip), flag.top + S(4), flag.right, flag.bottom - S(4)};
+    RECT label = place_.right ? RECT{flag.left + S(kFlagOut), flag.top, flag.right, flag.bottom}
+                              : RECT{flag.left, flag.top, flag.right - S(kFlagOut), flag.bottom};
     c.FillRoundRect(tip, S(2), FlagColorOf(m));
+    c.FillRoundRect(label, S(kRadius), hot ? kMuted : kBackground);
+    c.StrokeRoundRect(label, S(kRadius), 1, hot ? kBorderStrong : kBorder);
     RECT text{label.left + S(10), label.top, label.right - S(10), label.bottom};
-    c.Text(m.title.empty() ? L"빈 메모" : m.title, text, m.title.empty() ? kMutedFg : kForeground, S(12), !m.title.empty(),
+    c.Text(m.title.empty() ? L"빈 메모" : m.title, text, m.title.empty() ? kMutedFg : kForeground, S(kTextSm), !m.title.empty(),
            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    if (hot) c.StrokeRoundRect(flag, S(2), S(2), Ink());
 }
 
-// The trash can the dispenser's row turns into while a memo, messenger or clip is carried. What is dropped in
-// is slowly crumpled into a ball above the open can, falls in, and the lid closes with a small bounce.
+// The drop zone the new-memo row turns into while a memo, messenger or clip is carried: dashed, in the danger
+// color while something is over it; once dropped it says so for a moment.
 void Organizer::DrawTrash(Canvas& c, const RECT& area, double now) {
     using namespace theme;
-    using PtF = Canvas::PtF;
-    auto S = [this](int v) { return (float)Scale(v, dpi_); };
-    constexpr double kPi = 3.14159265358979;
-    double t = crumpleStart_ ? std::min(1.0, (now - crumpleStart_) / kCrumpleMs) : -1;  // 0..1 while crumpling
-    if (drag_.overTrash) c.FillRoundRect(area, (int)S(8), RGB(255, 255, 255), 40);
-    c.DashedRoundRect(area, (int)S(8), (int)S(1) + drag_.overTrash, (int)S(5), (int)S(4), Ink(), drag_.overTrash ? 230 : 150);
-
-    float cx = area.left + S(34), bottom = area.bottom - S(7), mouth = bottom - S(19);
-    float bounce = t >= kLandAt ? S(2) * (float)std::sin((t - kLandAt) / (1 - kLandAt) * kPi) : 0;
-    if (t >= 0 && t < kLandAt) {  // the ball (drawn before the can, whose front hides it as it falls in)
-        RECT from = crumpleFrom_;
-        OffsetRect(&from, area.left, area.top);
-        float fx = (from.left + from.right) / 2.f, fy = (from.top + from.bottom) / 2.f;
-        float hw = (from.right - from.left) / 2.f, hh = (from.bottom - from.top) / 2.f;
-        float ax = cx, ay = mouth - S(14), px, py, k;
-        if (t < kBallAt) {
-            float u = (float)(t / kBallAt);
-            k = u * u * (3 - 2 * u);  // ease in-out
-            // squeezed in fits and starts, like a hand crushing paper
-            k = std::min(1.0f, k + 0.04f * (float)std::sin(u * 3 * kPi) * (1 - k));
-            px = fx + (ax - fx) * k;
-            py = fy + (ay - fy) * k;
-        } else {
-            float u = (float)((t - kBallAt) / (kLandAt - kBallAt));
-            k = 1;
-            px = ax;
-            py = ay + (mouth + S(10) - ay) * u * u;  // falling
-        }
-        std::vector<PtF> outer, inner;
-        for (int i = 0; i < 18; ++i) {
-            double th = i * 2 * kPi / 18 + k * 0.7, co = std::cos(th), si = std::sin(th);
-            double edge = std::min(hw / std::max(1e-3, std::fabs(co)), hh / std::max(1e-3, std::fabs(si)));  // the flag
-            double ball = S(8) * (1 + 0.24 * std::sin(i * 2.4 + 1) + 0.12 * std::cos(i * 5.3));          // crumpled
-            double rad = edge * (1 - k) + ball * k;
-            outer.push_back({px + (float)(rad * co), py + (float)(rad * si)});
-            inner.push_back({px + (float)(rad * co * 0.76), py + (float)(rad * si * 0.76) - k});
-        }
-        c.FillPolygons({outer}, Mix(kFlagPaper, RGB(190, 176, 146), 0.6 * k));
-        c.FillPolygons({inner}, Mix(kFlagPaper, RGB(228, 216, 188), 0.5 * k));
-    }
-    // The can: a tapered bucket with three ribs.
-    c.FillPolygons({{{cx - S(9), mouth + bounce}, {cx + S(9), mouth + bounce}, {cx + S(7), bottom + bounce}, {cx - S(7), bottom + bounce}}},
-                   Ink(), 235);
-    for (int i = -1; i <= 1; ++i)
-        c.FillRoundRect({(int)(cx + i * S(4)), (int)(mouth + bounce + S(4)), (int)(cx + i * S(4) + S(1)), (int)(bottom + bounce - S(3))},
-                        0, RGB(150, 110, 80), 170);
-    // The lid, hinged at its right end: open while a memo hovers or goes in, then it shuts.
-    double open = drag_.overTrash ? 1 : t < 0 ? 0 : t < kShutAt ? 1 : std::max(0.0, 1 - (t - kShutAt) / (kLandAt - kShutAt + 0.12));
-    double a = -0.6 * open, ca = std::cos(a), sa = std::sin(a);
-    float hx = cx + S(11), hy = mouth + bounce - S(2);
-    auto lid = [&](std::initializer_list<std::pair<float, float>> pts) {
-        std::vector<PtF> out;
-        for (auto [x, y] : pts) out.push_back({hx + (float)(x * ca - y * sa), hy + (float)(x * sa + y * ca)});
-        return out;
-    };
-    c.FillPolygons({lid({{-S(22), -S(3)}, {0.f, -S(3)}, {0.f, 0.f}, {-S(22), 0.f}}), lid({{-S(15), -S(5)}, {-S(7), -S(5)}, {-S(7), -S(3)}, {-S(15), -S(3)}})},
-                   Ink(), 235);
-
-    std::wstring label = t >= 0 ? L"휴지통에 버렸어요" : drag_.overTrash ? L"놓으면 휴지통으로" : L"여기에 놓아 버리기";
-    c.Text(label, {(int)(cx + S(22)), area.top, area.right - (int)S(10), area.bottom}, Ink(), (int)S(12), true,
+    auto S = [this](int v) { return Scale(v, dpi_); };
+    bool done = crumpleStart_ && now - crumpleStart_ < kCrumpleMs;
+    bool over = drag_.overTrash;
+    if (over) c.FillRoundRect(area, S(kRadius), kDangerSoft);
+    c.DashedRoundRect(area, S(kRadius), S(1), S(5), S(4), over ? kDanger : kBorderStrong);
+    RECT icon{area.left + S(12), area.top, area.left + S(12) + S(16), area.bottom};
+    COLORREF fg = over ? kDanger : kSubtleFg;
+    c.Glyph(0xE74D, icon, fg, S(14));  // Delete
+    std::wstring label = done ? L"휴지통에 버렸어요" : over ? L"놓으면 휴지통으로" : L"여기에 놓아 버리기";
+    c.Text(label, {icon.right + S(8), area.top, area.right - S(10), area.bottom}, fg, S(kTextSm), true,
            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
@@ -670,61 +601,48 @@ void Organizer::RenderTray(bool present) {
 
     trayCanvas_ = std::make_unique<Canvas>(g.w, g.h);
     Canvas& c = *trayCanvas_;
-    // The tray and the bookmark it was pulled out by are one piece: filled and shaded together (the sheen of
-    // metal and acrylic, the transparency of glass run across both), so nothing marks where they meet.
-    int r = S(12), hr = S(7);
+    // The panel and the handle it was pulled out by are one surface: filled together, outlined together.
+    int r = S(kRadiusLg), hr = S(kRadius);
     RECT body = place_.right ? RECT{g.bodyLeft, 0, g.w + r, g.h} : RECT{-r, 0, g.bodyRight, g.h};
     RECT tab = place_.right ? RECT{g.handle.left, g.handle.top, g.handle.right + hr, g.handle.bottom}
                             : RECT{g.handle.left - hr, g.handle.top, g.handle.right, g.handle.bottom};
-    FillMaterialShape(c, {{body, r}, {tab, hr}}, body, Mat(), dpi_);
-    // A light rim along the tray's outline (the part off the screen edge isn't drawn), mended where the
-    // bookmark joins it: those pixels are filled again exactly as the piece was.
-    RECT rim = body;
-    InflateRect(&rim, -1, -1);
-    c.StrokeRoundRect(rim, r - 1, std::max(1, S(1)), RGB(255, 255, 255), 50);
-    // The bookmark gets the same rim on its outer sides; what of it (and of the tray's) runs where the two meet
-    // is mended away, so one outline goes round the whole piece.
-    RECT tabRim = tab;
-    InflateRect(&tabRim, -1, -1);
-    c.StrokeRoundRect(tabRim, hr - 1, std::max(1, S(1)), RGB(255, 255, 255), 50);
+    c.FillRoundRect(tab, hr, kBorder);
+    c.FillRoundRect(body, r, kBorder);
+    RECT in = body, tin = tab;
+    InflateRect(&in, -1, -1);
+    InflateRect(&tin, -1, -1);
+    c.FillRoundRect(tin, hr - 1, kBg);
+    c.FillRoundRect(in, r - 1, kBg);
     int jx = place_.right ? g.bodyLeft : g.bodyRight;
-    RECT joint = place_.right ? RECT{jx, g.handle.top, jx + hr + S(3), g.handle.bottom}
-                              : RECT{jx - hr - S(3), g.handle.top, jx, g.handle.bottom};
-    FillMaterialShape(c, {{joint, 0}}, body, Mat(), dpi_);
+    c.FillRoundRect(place_.right ? RECT{jx - 1, tin.top, jx + 2, tin.bottom} : RECT{jx - 2, tin.top, jx + 1, tin.bottom}, 0, kBg);
     DrawBookmark(c, g.handle, false, false);
 
-    // The "sideck" wordmark carved into the wood; while something is carried over it, what a drop would do.
+    // The wordmark; while something is carried over it, what a drop would do.
     bool full = pileCount >= Capacity();
     if (dropMode_) {
         std::wstring label = dropAdd_ ? L"더미 카드 위에 놓으면 그 더미에 들어가요"
                              : full   ? L"자리가 없어요 · " + std::to_wstring(Capacity()) + L"칸이 다 찼어요"
                                       : L"빈 칸에 놓으면 그 자리에 꽂혀요";
-        c.Text(label, {g.logo.left, g.logo.top, g.logo.right - S(kPin + 6), g.logo.bottom}, Ink(), S(12), true,
+        c.Text(label, {g.logo.left, g.logo.top, g.logo.right - S(kPin + 6), g.logo.bottom}, kForeground, S(kTextSm), true,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     } else {
-        int lh = S(15), ly = g.logo.top + (g.logo.bottom - g.logo.top - lh) / 2;
-        COLORREF base = kMaterials[Mat()].base;
-        // On light materials a cut is darker than the surface, its lower edge lit. On dark ones the mark is a
-        // warm off-white (the labels' cream with a fifth of the material in it, so it sits in rather than
-        // glares), its lower edge in shadow.
-        bool dark = kMaterials[Mat()].dark;
-        DrawWordmark(c, g.logo.left, ly + 1, lh, dark ? Mix(base, RGB(0, 0, 0), 0.5) : Mix(base, RGB(255, 255, 255), 0.35));
-        DrawWordmark(c, g.logo.left, ly, lh, dark ? Mix(Ink(), base, 0.2) : Mix(base, RGB(0, 0, 0), 0.5));
+        int lh = S(13), ly = g.logo.top + (g.logo.bottom - g.logo.top - lh) / 2;
+        DrawWordmark(c, g.logo.left, ly, lh, kForeground);
     }
-    // The pin, at the end of the logo row: pinned, the drawer stays out; unpinned, it folds away by itself.
+    // The pin, at the end of the logo row: pinned, the panel stays out; unpinned, it folds away by itself.
     {
         int cy = (g.logo.top + g.logo.bottom) / 2;
         RECT pin{g.logo.right - S(kPin), cy - S(kPin) / 2, g.logo.right, cy + S(kPin) / 2};
         bool hot = hover_ == kItemPin;
-        if (place_.pinned) c.FillRoundRect(pin, S(kPin) / 2, Ink(), hot ? 70 : 50);
-        else if (hot) c.FillRoundRect(pin, S(kPin) / 2, Ink(), 28);
-        COLORREF ink = place_.pinned || hot ? Ink() : Mix(Ink(), kMaterials[Mat()].base, 0.35);
-        if (place_.pinned) c.Glyph(0xE841, pin, ink, S(14));  // PinnedFill: the head filled ...
-        c.Glyph(0xE718, pin, ink, S(14));                       // ... and the outline over it, so the needle shows
+        if (place_.pinned) c.FillRoundRect(pin, S(kRadius), hot ? kBorder : kActive);
+        else if (hot) c.FillRoundRect(pin, S(kRadius), kMuted);
+        COLORREF ink = place_.pinned || hot ? kForeground : kMutedFg;
+        if (place_.pinned) c.Glyph(0xE841, pin, ink, S(13));  // PinnedFill: the head filled ...
+        c.Glyph(0xE718, pin, ink, S(13));                       // ... and the outline over it, so the needle shows
     }
     if (dropMode_ && !dropAdd_ && !full) {
         RECT o{g.bodyLeft + S(4), S(4), g.bodyRight - S(4), g.h - S(4)};
-        c.DashedRoundRect(o, S(10), S(2), S(6), S(4), Ink(), 200);
+        c.DashedRoundRect(o, S(kRadiusLg), S(2), S(6), S(4), kPrimary, 200);
     }
 
     // Slots: every one drawn, filled or not. A pile sits in the one it was put in.
@@ -746,14 +664,13 @@ void Organizer::RenderTray(bool present) {
         RECT sr = SlotRect(g, s);
         bool target = (carriedPile && s == drag_.slot) || (dropMode_ && !dropAdd_ && s == dropSlot_);
         if (!by[s] || by[s] == carriedPile) {
-            // An empty slot is cut into the wood: a recess a card would sit right in. Shade under its top
-            // and left lips, light on the far edges.
-            c.FillRoundRect(sr, S(2), RGB(0, 0, 0), 55);
-            c.FillRoundRect({sr.left, sr.top, sr.right, sr.top + S(3)}, 0, RGB(0, 0, 0), 60);
-            c.FillRoundRect({sr.left, sr.top, sr.left + S(2), sr.bottom}, 0, RGB(0, 0, 0), 40);
-            c.FillRoundRect({sr.left, sr.bottom - S(1), sr.right, sr.bottom}, 0, RGB(255, 226, 196), 60);
-            c.FillRoundRect({sr.right - S(1), sr.top, sr.right, sr.bottom}, 0, RGB(255, 226, 196), 35);
-            if (target) c.FillRoundRect(sr, S(2), RGB(255, 255, 255), 45);
+            // An empty slot: a well sunk into the panel, where a card sits; the accent where a drop would go.
+            if (target) {
+                c.FillRoundRect(sr, S(kRadius), kPrimarySoft);
+                c.DashedRoundRect(sr, S(kRadius), 1, S(4), S(3), kPrimary);
+            } else {
+                DrawWell(c, sr, S(kRadius), S(1));
+            }
         }
     }
     for (size_t i = 0; i < cardIds_.size(); ++i) {
@@ -765,14 +682,8 @@ void Organizer::RenderTray(bool present) {
         bool open = by[cardSlots_[i]]->active;
         if (hot) OffsetRect(&sr, g.slide, 0);
         else if (open) OffsetRect(&sr, g.slide * 4 / 5, 0);
-        DrawPileCard(c, sr, *by[cardSlots_[i]], hot || open);
-        if (open) {  // the pile being looked at: dimmed, an eye in the middle
-            c.FillRoundRect(sr, S(1), RGB(24, 16, 10), 120);
-            int cx = (sr.left + sr.right) / 2, cy = (sr.top + sr.bottom) / 2, d = S(34);
-            RECT eye{cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2};
-            c.FillRoundRect(eye, d / 2, RGB(255, 255, 255), 235);
-            c.Glyph(0xE890, eye, RGB(40, 32, 26), S(16));  // View
-        }
+        DrawPileCard(c, sr, *by[cardSlots_[i]], hot);
+        if (open) c.StrokeRoundRect(sr, S(kRadius), S(2), kPrimary);  // the pile being worked on: the accent
     }
     DrawPager(c, g);
 
@@ -784,7 +695,7 @@ void Organizer::RenderTray(bool present) {
     if (draggedMemo >= 0) drag_.slot = std::clamp((drag_.y - drag_.grabDy - g.flagTop + flagUnit / 2) / flagUnit, 0, shown - 1);
     memoRects_.clear();
     c.Text(memos_.empty() ? L"메모" : L"메모 · " + std::to_wstring(memos_.size()) + L"개",
-           {g.cardX, g.memoLabelY, g.cardX + S(kCardW), g.memoLabelY + S(kMemoLabelH)}, Ink(), S(12), true,
+           {g.cardX, g.memoLabelY, g.cardX + S(kCardW), g.memoLabelY + S(kMemoLabelH)}, kSubtleFg, S(kTextSm), true,
            DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     for (int i = 0; i < shown; ++i) {
         int k = i;
@@ -810,13 +721,13 @@ void Organizer::RenderTray(bool present) {
                      codes, 0, -1, memoPrev_, memoNext_, memoDots_);
     }
     memoMoreRect_ = memos_.empty() ? RECT{} : LabelLink(c, g.memoLabelY, L"전체 보기", hover_ == kItemMemoMore);
-    // The dispenser, as wide as a card; the trash can while a memo, messenger or clip is carried or going in.
+    // "새 메모", as wide as a card; the trash drop zone while a memo, messenger or clip is carried or going in.
     plusRect_ = {g.bodyLeft + S(kTrayPad), g.plus.top, g.bodyRight - S(kTrayPad), g.plus.bottom};
     bool carried = draggedMemo >= 0 || IsMessenger(drag_.item) || IsClip(drag_.item);
     if (carried || crumpleStart_) DrawTrash(c, g.plus, NowMs());
     DrawClips(c, g);  // a carried clip or messenger is drawn on top of the trash
     DrawDock(c, g);
-    if (!carried && !crumpleStart_) DrawDispenser(c, g, hover_ == kItemPlus);  // grown, it lies over the sections below
+    if (!carried && !crumpleStart_) DrawDispenser(c, g, hover_ == kItemPlus);
 
     // The carried card or flag, on top of everything, following the pointer.
     if (carriedPile) {  // sideways too, so that it slides out of the tray with the pointer
@@ -842,176 +753,59 @@ static RECT CarriedTile(const RECT& tray, int x, int y, int size) {
     return {tx, ty, tx + size, ty + size};
 }
 
-// A row of tile places carved into the tray, like the card slots.
-static void DrawTileRecess(Canvas& c, const RECT& t, int r, int lip, BYTE depth) {
-    c.FillRoundRect(t, r, RGB(0, 0, 0), depth);
-    c.FillRoundRect({t.left + r / 2, t.top, t.right - r / 2, t.top + lip}, 0, RGB(0, 0, 0), 50);
-    c.FillRoundRect({t.left + r / 2, t.bottom - 1, t.right - r / 2, t.bottom}, 0, RGB(255, 226, 196), 45);
+// An empty place, sunk into the panel: a shadow under its top edge fading down, a highlight along its
+// bottom edge. Opaque layers over the panel's kBg, offset by `px` (1 DIP), so no clipping is needed.
+static void DrawWell(Canvas& c, const RECT& t, int r, int px) {
+    using namespace theme;
+    bool dark = IsDark();
+    // Shadow strength from the top edge inward, then the floor.
+    const double light[] = {0.20, 0.12, 0.075, 0.045}, night[] = {0.70, 0.55, 0.45, 0.38};
+    const double* k = dark ? night : light;
+    c.FillRoundRect({t.left, t.top + px, t.right, t.bottom + px}, r,  // the lit lip below the bottom edge
+                    dark ? Mix(kBg, RGB(255, 255, 255), 0.08) : RGB(255, 255, 255));
+    for (int i = 0; i < 4; ++i) {
+        int side = i ? px : 0;  // the sides get one step of shadow, the top three
+        c.FillRoundRect({t.left + side, t.top + i * px, t.right - side, t.bottom}, std::max(0, r - side), Mix(kBg, kShadow, k[i]));
+    }
 }
 
-// The memo dispenser: a box at the screen-edge end of its row, its mouth toward the desktop, with the next
-// sheet's tongue sticking out. A click shoots that sheet out: it flies off, turning into a memo window as it
-// goes, and the memo opens where it lands; meanwhile the next sheet comes up out of the slot.
-double Organizer::NextSheet(double now) const {
-    if (!launchAt_) return 1;
-    double u = std::min(1.0, (now - launchAt_) / kNextMs) - 1;
-    return 1 + 2.7 * u * u * u + 1.7 * u * u;  // ease out, overshooting a little
-}
+// An empty place in a row of tiles, as the empty card slots.
+static void DrawTileRecess(Canvas& c, const RECT& t, int r, int px, BYTE) { DrawWell(c, t, r, std::max(1, px / 2)); }
 
+// "＋ 새 메모": a secondary button across the row. A click opens a new memo beside the panel.
 void Organizer::DrawDispenser(Canvas& c, const Geometry& g, bool hot) {
     using namespace theme;
     auto S = [this](int v) { return Scale(v, dpi_); };
     const RECT& r = g.plus;
-    int dir = place_.right ? -1 : 1;  // toward the desktop
-    double now = NowMs();
-    // Hovered, the dispenser grows to about four times its size over the sections below (no dimming under it:
-    // its own shadow sets it apart). k: 0 resting .. 1 grown.
-    double k = !hot ? 0 : std::min(1.0, (now - upAt_) / kGrowMs);
-    k = 1 - (1 - k) * (1 - k) * (1 - k);  // ease out
-    auto L = [&](int a, int b) { return a + (int)((b - a) * k); };
-    int side = L(S(28), S(100));
-    int top = L(r.top + (r.bottom - r.top - S(28)) / 2, r.top - S(6));
-    RECT box = place_.right ? RECT{r.right - S(6) - side, top, r.right - S(6), top + side}
-                            : RECT{r.left + S(6), top, r.left + S(6) + side, top + side};
-    int mouth = place_.right ? box.left + side / 7 : box.right - side / 7;
-    int mid = top + side / 2, sh = side * 13 / 20;  // shorter than the slot, which shows above and below it
-    int out = (int)(L(S(10), S(38)) * NextSheet(now));
-    // Grown, the whole box can be clicked (and keeps it grown) until the pointer leaves it.
-    // At rest, only the box and its sheet's tongue are hovered to grow it.
-    restRect_ = place_.right ? RECT{r.right - S(6) - S(28) - S(8), r.top, r.right - S(4), r.bottom}
-                             : RECT{r.left + S(4), r.top, r.left + S(6) + S(28) + S(8), r.bottom};
-    growRect_ = {};
-    if (hot) {
-        // Just the grown box and its sheet's tongue (the rest of the row is left alone).
-        growRect_ = place_.right ? RECT{r.right - S(106) - S(26), r.top - S(6), r.right - S(6), r.top + S(94)}
-                                 : RECT{r.left + S(6), r.top - S(6), r.left + S(106) + S(26), r.top + S(94)};
-    }
-    // The box: dark plastic, its mouth (a slot) toward the desktop, the stack of sheets showing through its face.
-    COLORREF sheet = kFlagColors[2].color;  // a yellow Post-it
-    int br = std::max(S(4), side / 8);
-    c.Shadow(box, br, L(S(4), S(14)), L(S(1), S(5)), (BYTE)L(80, 130), RGB(20, 10, 4));
-    c.FillRoundRectV(box, br, RGB(98, 94, 90), RGB(52, 49, 46));
-    int slot = std::max(S(2), side / 22);
-    c.FillRoundRect({mouth - slot / 2 - 1, box.top + side / 8, mouth + slot / 2 + 1, box.bottom - side / 8}, slot, RGB(18, 16, 14));
-    RECT stack = place_.right ? RECT{mouth + side / 7, box.top + side / 5, box.right - side / 7, box.bottom - side / 5}
-                              : RECT{box.left + side / 7, box.top + side / 5, mouth - side / 7, box.bottom - side / 5};
-    c.FillRoundRect(stack, std::max(1, side / 30), Mix(sheet, RGB(0, 0, 0), 0.22));
-    for (int i = 1; i <= 3 && side > S(48); ++i) {  // the sheets' edges, one behind another
-        int x = place_.right ? stack.left + i * side / 20 : stack.right - i * side / 20;
-        c.FillRoundRect({x, stack.top, x + 1, stack.bottom}, 0, Mix(sheet, RGB(0, 0, 0), 0.45), 160);
-    }
-    c.FillRoundRect({box.left + br / 2, box.top + 1, box.right - br / 2, box.top + 2}, 0, RGB(255, 255, 255), 60);
-    if (k > 0.7) {  // grown: "PUSH" pressed into the window over the stack, as moulded on the product
-        COLORREF face = Mix(sheet, RGB(0, 0, 0), 0.22);
-        int size = std::max(S(8), side / 9);
-        RECT at = stack;
-        OffsetRect(&at, 0, 1);
-        c.Text(L"P U S H", at, Mix(face, RGB(255, 255, 255), 0.3), size, false, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        c.Text(L"P U S H", stack, Mix(face, RGB(0, 0, 0), 0.5), size, false, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    }
-    // The sheet coming out of the slot, its free end lifting a little.
-    float y0 = (float)mid - sh / 2.f, y1 = (float)mid + sh / 2.f, lift = std::min<float>(out * 0.06f, sh * 0.06f);
-    float m = (float)mouth, e = (float)(mouth + dir * out);
-    if (out > 0) {
-        RECT shade{std::min<int>((int)m, (int)e), (int)y0 + L(S(2), S(4)), std::max<int>((int)m, (int)e), (int)y1 + L(S(2), S(4))};
-        c.Shadow(shade, S(2), L(S(3), S(8)), L(S(1), S(3)), (BYTE)L(60, 100), RGB(20, 10, 4));
-        c.FillPolygons({{{m, y0}, {e, y0 - lift}, {e, y1}, {m, y1}}}, sheet);
-        float strip = (float)dir * std::min<float>((float)L(S(6), S(12)), (float)out);
-        c.FillPolygons({{{m, y0}, {m + strip, y0}, {m + strip, y1}, {m, y1}}}, RGB(0, 0, 0), 40);
-    }
-    // The whole sheet as it would be out of the slot: where a shot one starts its flight.
-    sheetRect_ = place_.right ? RECT{mouth - sh, (int)y0, mouth, (int)y1} : RECT{mouth, (int)y0, mouth + sh, (int)y1};
+    int h = S(kControlH), top = r.top + (r.bottom - r.top - h) / 2;
+    restRect_ = {r.left, top, r.right, top + h};
+    c.FillRoundRect(restRect_, S(kRadius), hot ? kMuted : kBackground);
+    c.StrokeRoundRect(restRect_, S(kRadius), 1, kBorderStrong);
+    c.Text(L"＋  새 메모", restRect_, kForeground, S(kTextSm), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
 void Organizer::Launch() {
     std::wstring path = NewMemo();
     if (path.empty()) return;
-    // Where it opens: 60% across the screen (40% for a tray on the left), 45% down, a little lower for each memo
-    // already open or on its way.
-    int flying = 0;
-    for (const Flight& f : flights_) flying += f.start != 0;
+    // Where it opens: 60% across the screen (40% for a panel on the left), 45% down, a little lower for each memo
+    // already open.
     int ww = work_.right - work_.left, wh = work_.bottom - work_.top;
     POINT at{place_.right ? work_.left + ww * 60 / 100 : work_.right - ww * 60 / 100,
-             work_.top + wh * 45 / 100 + (OpenMemoCount() + flying) % 8 * Scale(24, dpi_)};
+             work_.top + wh * 45 / 100 + OpenMemoCount() % 8 * Scale(24, dpi_)};
     SIZE z = MemoWindowSize(DpiForPoint(at));
-    Flight* f = nullptr;
-    for (Flight& k : flights_)
-        if (!k.start) f = &k;
-    if (!f) {  // a window for it to fly in, kept for the next ones
-        flights_.push_back({});
-        f = &flights_.back();
-        f->hwnd = MakeWindow(kFlyClass, &Organizer::PeekProc, this, L"Sideck 새 메모");
-        SetWindowLongPtrW(f->hwnd, GWL_EXSTYLE, GetWindowLongPtrW(f->hwnd, GWL_EXSTYLE) | WS_EX_TRANSPARENT);
-    }
-    f->to = {at.x - z.cx / 2, at.y - z.cy / 2, at.x - z.cx / 2 + z.cx, at.y - z.cy / 2 + z.cy};
-    f->from = sheetRect_;
-    OffsetRect(&f->from, trayRect_.left, trayRect_.top);
-    f->path = path;
-    f->start = launchAt_ = NowMs();
-    SetTimer(tray_, kTimerFly, 10, nullptr);
-    SetTimer(tray_, kTimerSheet, 15, nullptr);
-    RenderFlight(*f, 0);
+    RECT to{at.x - z.cx / 2, at.y - z.cy / 2, at.x - z.cx / 2 + z.cx, at.y - z.cy / 2 + z.cy};
+    OpenMemoWindow(path, at, &to);
     RenderTray();
-}
-
-// The shot sheet on its way: along an arc that rises a little, growing from the sheet to the memo window's size,
-// turning straight as it goes, its yellow giving way to the memo's paper and title band just before it lands.
-void Organizer::RenderFlight(Flight& f, double t) {
-    using namespace theme;
-    auto S = [this](int v) { return Scale(v, dpi_); };
-    double e = 1 - (1 - t) * (1 - t) * (1 - t);  // ease out
-    const RECT &from = f.from, &to = f.to;
-    double ax = (from.left + from.right) / 2.0, ay = (from.top + from.bottom) / 2.0;
-    double bx = (to.left + to.right) / 2.0, by = (to.top + to.bottom) / 2.0;
-    double cx = (ax + bx) / 2, cy = std::min(ay, by) - std::hypot(bx - ax, by - ay) * 0.16;
-    double x = (1 - e) * (1 - e) * ax + 2 * (1 - e) * e * cx + e * e * bx;
-    double y = (1 - e) * (1 - e) * ay + 2 * (1 - e) * e * cy + e * e * by;
-    double w = (from.right - from.left) + ((to.right - to.left) - (from.right - from.left)) * e;
-    double h = (from.bottom - from.top) + ((to.bottom - to.top) - (from.bottom - from.top)) * e;
-    double ang = (place_.right ? -1 : 1) * 0.26 * (1 - e) * (1 - e);  // tipped as it leaves, level as it lands
-    double paper = std::clamp((e - 0.55) / 0.4, 0.0, 1.0);             // 0 yellow .. 1 the memo's own paper
-    int pad = S(28);
-    double co = std::cos(ang), si = std::sin(ang);
-    int bw = (int)(std::fabs(w * co) + std::fabs(h * si)) + pad * 2, bh = (int)(std::fabs(w * si) + std::fabs(h * co)) + pad * 2;
-    Canvas c(bw, bh);
-    double ox = bw / 2.0, oy = bh / 2.0;
-    // A rounded rectangle (w x h about the middle) turned by `ang`, as points: the part from `top` to `bottom`.
-    auto shape = [&](double top, double bottom, double rad) {
-        std::vector<Canvas::PtF> pts;
-        double l = -w / 2, rr = w / 2;
-        struct Corner {
-            double cx, cy, from;
-        } corners[] = {{rr - rad, bottom - rad, 0}, {l + rad, bottom - rad, 1.5708}, {l + rad, top + rad, 3.1416}, {rr - rad, top + rad, 4.7124}};
-        for (const Corner& k : corners)
-            for (int i = 0; i <= 6; ++i) {
-                double a = k.from + 1.5708 * i / 6;
-                double px = k.cx + rad * std::cos(a), py = k.cy + rad * std::sin(a);
-                pts.push_back({(float)(ox + px * co - py * si), (float)(oy + px * si + py * co)});
-            }
-        return pts;
-    };
-    double rad = S(2) + (S(8) - S(2)) * e;
-    // Its shadow, softening and spreading as it rises off the tray.
-    RECT sr{(int)(ox - w / 2), (int)(oy - h / 2), (int)(ox + w / 2), (int)(oy + h / 2)};
-    c.Shadow(sr, (int)rad, S(6) + (int)(S(10) * e), S(4) + (int)(S(4) * std::sin(t * 3.1416)), (BYTE)(70 + 40 * e), RGB(20, 10, 4));
-    COLORREF yellow = kFlagColors[2].color, memoPaper = RGB(255, 252, 240);
-    c.FillPolygons({shape(-h / 2, h / 2, rad)}, Mix(yellow, memoPaper, paper));
-    if (paper > 0) {  // the memo window's title band appearing
-        double band = h * 36 / 380;
-        c.FillPolygons({shape(-h / 2, -h / 2 + band + rad, rad)}, kCream, (BYTE)(255 * paper));
-        c.FillPolygons({shape(-h / 2 + band, -h / 2 + band + rad + 1, 0)}, Mix(yellow, memoPaper, paper));
-    }
-    c.Present(f.hwnd, {(int)(x - ox), (int)(y - oy)});
-    SetWindowPos(f.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
 void Organizer::DrawNotice(Canvas& c, const Geometry& g, int row) {
     if (noticeRow_ != row || notice_.empty()) return;
+    using namespace theme;
     auto S = [this](int v) { return Scale(v, dpi_); };
     int top = row == 0 ? g.dockTop : g.clipTop;
     RECT o{g.cardX - S(4), top - S(4), g.cardX + S(kCardW) + S(4), top + S(kTile) + S(4)};
-    c.FillRoundRect(o, S(12), RGB(30, 26, 22), 225);
-    c.Text(notice_, o, kCream, S(12), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    c.FillRoundRect(o, S(kRadius), kForeground, 235);
+    c.Text(notice_, o, kBackground, S(kTextSm), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
 void Organizer::ShowNotice(int row, const std::wstring& text) {
@@ -1029,7 +823,7 @@ void Organizer::DrawClips(Canvas& c, const Geometry& g) {
     int n = std::min<int>((int)clips_.size(), kClipMax);
     std::wstring label = L"클립보드";
     clipMoreRect_ = n ? LabelLink(c, g.clipLabelY, L"기록 보기", hover_ == kItemClipMore) : RECT{};
-    c.Text(label, {g.cardX, g.clipLabelY, g.cardX + S(kCardW), g.clipLabelY + S(kMemoLabelH)}, Ink(), S(12), true,
+    c.Text(label, {g.cardX, g.clipLabelY, g.cardX + S(kCardW), g.clipLabelY + S(kMemoLabelH)}, kSubtleFg, S(kTextSm), true,
            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     int size = S(kTile), gap = (S(kCardW) - kClipMax * size) / (kClipMax - 1);
     int carried = IsClip(drag_.item) && drag_.item - kItemClip < n ? drag_.item - kItemClip : -1;
@@ -1038,7 +832,7 @@ void Organizer::DrawClips(Canvas& c, const Geometry& g) {
         int x = g.cardX + i * (size + gap);
         RECT t{x, g.clipTop, x + size, g.clipTop + size};
         if (i < n) clipRects_.push_back(t);
-        DrawTileRecess(c, t, S(8), S(2), 45);
+        DrawTileRecess(c, t, S(kRadius), S(2), 45);
     }
     auto draw = [&](int i, RECT t, bool hot) {
         const ClipItem& k = clips_[i];
@@ -1046,8 +840,8 @@ void Organizer::DrawClips(Canvas& c, const Geometry& g) {
         if (i < (int)clipThumbs_.size() && !k.image.empty() && clipThumbs_[i].w != t.right - t.left)
             clipThumbs_[i] = ClipThumb(k, t.right - t.left, t.bottom - t.top);  // the dpi changed
         if (!k.text.empty()) {
-            c.Shadow(t, S(8), S(hot ? 8 : 5), S(2), hot ? 80 : 55, RGB(20, 10, 4));
-            c.FillRoundRect(t, S(8), RGB(255, 255, 255));
+            c.FillRoundRect(t, S(kRadius), kBackground);
+            c.StrokeRoundRect(t, S(kRadius), 1, kBorder);
             std::wstring snip = k.text.substr(0, 60);
             for (wchar_t& ch : snip)
                 if (ch == L'\r' || ch == L'\n' || ch == L'\t') ch = L' ';
@@ -1056,11 +850,11 @@ void Organizer::DrawClips(Canvas& c, const Geometry& g) {
         } else if (i < (int)clipThumbs_.size()) {
             if (k.alpha) c.BlendImage(clipThumbs_[i], t.left, t.top);
             else {
-                c.Shadow(t, S(8), S(hot ? 8 : 5), S(2), hot ? 80 : 55, RGB(20, 10, 4));
-                c.DrawImage(clipThumbs_[i], t, S(8));
+                c.DrawImage(clipThumbs_[i], t, S(kRadius));
+                c.StrokeRoundRect(t, S(kRadius), 1, kBorder);
             }
         }
-        if (hot) c.StrokeRoundRect(t, S(8), S(2), Ink());
+        if (hot) c.StrokeRoundRect(t, S(kRadius), S(1) + S(1) / 2, kBorderStrong);
     };
     for (int i = 0; i < n; ++i)
         if (i != carried) draw(i, clipRects_[i], hover_ == kItemClip + i && drag_.item < 0);
@@ -1081,8 +875,8 @@ RECT Organizer::LabelLink(Canvas& c, int labelY, const std::wstring& text, bool 
     std::wstring t = text + L" ›";
     int w = c.MeasureText(t, S(12), true).cx + S(10);
     RECT r{g.cardX + S(kCardW) - w, labelY, g.cardX + S(kCardW), labelY + S(kMemoLabelH)};
-    if (hot) c.FillRoundRect(r, S(6), Ink(), 30);
-    c.Text(t, r, hot ? Ink() : Mix(Ink(), kMaterials[Mat()].base, 0.3), S(12), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (hot) c.FillRoundRect(r, S(kRadius), kMuted);
+    c.Text(t, r, hot ? kForeground : kSubtleFg, S(kTextSm), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     return r;
 }
 
@@ -1180,10 +974,10 @@ void Organizer::DrawPagerRow(Canvas& c, const RECT& row, int pages, int current,
     int aw = S(40), round = (row.bottom - row.top) / 2;
     prev = {row.left, row.top, row.left + aw, row.bottom};
     next = {row.right - aw, row.top, row.right, row.bottom};
-    COLORREF ink = Ink();
+    COLORREF ink = theme::kSubtleFg;
     auto arrow = [&](const RECT& r, wchar_t glyph, bool hot, bool on) {
-        if (on) c.FillRoundRect(r, round, ink, 80);
-        else if (hot) c.FillRoundRect(r, round, ink, 30);
+        if (on) c.FillRoundRect(r, round, theme::kActive);
+        else if (hot) c.FillRoundRect(r, round, theme::kMuted);
         c.Glyph(glyph, r, ink, S(12));
     };
     arrow(prev, 0xE76B, hover_ == codes[0], armed < 0);  // ChevronLeft
@@ -1199,9 +993,9 @@ void Organizer::DrawPagerRow(Canvas& c, const RECT& row, int pages, int current,
         int x = x0 + i * pitch;
         dots.push_back({x - pitch / 2, row.top, x + pitch / 2, row.bottom});
         RECT d{x - dot / 2, cy - dot / 2, x - dot / 2 + dot, cy - dot / 2 + dot};
-        if (i == current) c.FillRoundRect(d, dot / 2, ink);
-        else if (i == fresh) c.StrokeRoundRect(d, dot / 2, std::max(1, S(1)), ink);  // opened for this card
-        else c.FillRoundRect(d, dot / 2, ink, hover_ == codes[2] + i ? 160 : 80);
+        if (i == current) c.FillRoundRect(d, dot / 2, theme::kForeground);
+        else if (i == fresh) c.StrokeRoundRect(d, dot / 2, std::max(1, S(1)), theme::kPrimary);  // opened for this card
+        else c.FillRoundRect(d, dot / 2, hover_ == codes[2] + i ? theme::kMutedFg : theme::kBorderStrong);
     }
 }
 
@@ -1214,7 +1008,7 @@ void Organizer::DrawDock(Canvas& c, const Geometry& g) {
     if (IsMessenger(hover_) && hover_ - kItemMessenger < n && drag_.item < 0) label += L" · " + messengers_[hover_ - kItemMessenger].name;
     else if (dropping) label += n >= kMessengerMax ? L" · 자리가 다 찼어요" : L" · 놓으면 여기에 둬요";
     else if (!n) label += L" · 앱 창이나 바로가기를 끌어다 놓기";
-    c.Text(label, {g.cardX, g.dockLabelY, g.cardX + S(kCardW), g.dockLabelY + S(kMemoLabelH)}, Ink(), S(12), true,
+    c.Text(label, {g.cardX, g.dockLabelY, g.cardX + S(kCardW), g.dockLabelY + S(kMemoLabelH)}, kSubtleFg, S(kTextSm), true,
            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     dockRect_ = {g.bodyLeft + S(kTrayPad), g.dockLabelY, g.bodyRight - S(kTrayPad), g.dockTop + S(kTile) + S(6)};
     int size = S(kTile), gap = (S(kCardW) - kMessengerMax * size) / (kMessengerMax - 1), pitch = size + gap;
@@ -1226,13 +1020,14 @@ void Organizer::DrawDock(Canvas& c, const Geometry& g) {
         int x = g.cardX + i * pitch;
         RECT t{x, g.dockTop, x + size, g.dockTop + size};
         if (i < n) messengerRects_.push_back(t);
-        DrawTileRecess(c, t, S(10), S(2), i >= n && dropping ? 25 : 45);  // every place is carved in; a tile sits in it
+        DrawTileRecess(c, t, S(kRadius), S(2), 0);  // every place shows; a tile sits in it
+        if (i >= n && dropping) c.DashedRoundRect(t, S(kRadius), 1, S(4), S(3), kPrimary);
     }
     auto tile = [&](int i, RECT t, bool hot) {
         const Messenger& m = messengers_[i];
         if (hot) OffsetRect(&t, 0, -S(2));
-        c.Shadow(t, S(10), S(hot ? 8 : 5), S(2), hot ? 80 : 55, RGB(20, 10, 4));
-        c.FillRoundRect(t, S(10), kFlagPaper);
+        c.FillRoundRect(t, S(kRadius), hot ? kMuted : kBackground);
+        c.StrokeRoundRect(t, S(kRadius), 1, hot ? kBorderStrong : kBorder);
         int is = S(30);
         if (HICON icon = MessengerIcon(m)) c.DrawIcon(icon, t.left + (S(kTile) - is) / 2, t.top + (S(kTile) - is) / 2, is);
         else c.Text(m.name.substr(0, 1), t, kForeground, S(16), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -1243,10 +1038,10 @@ void Organizer::DrawDock(Canvas& c, const Geometry& g) {
             int bh = num.empty() ? S(10) : S(18);
             int bw = num.empty() ? S(10) : std::max<int>(S(18), c.MeasureText(num, S(10), true).cx + S(10));
             RECT b{t.right - bw + S(5), t.top - S(5), t.right + S(5), t.top - S(5) + bh};
-            c.FillRoundRect(b, bh / 2, RGB(232, 64, 58));
-            if (!num.empty()) c.Text(num, b, RGB(255, 255, 255), S(10), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            c.FillRoundRect(b, bh / 2, kDanger);
+            if (!num.empty()) c.Text(num, b, kPrimaryFg, S(10), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
-        if (hot) c.StrokeRoundRect(t, S(10), S(2), Ink());
+
     };
     for (int i = 0; i < n; ++i) {
         if (i == carried) continue;
@@ -1549,7 +1344,6 @@ int Organizer::ItemAt(POINT client) const {
     RECT pin{g.logo.right - Scale(kPin, dpi_), cy - Scale(kPin, dpi_) / 2, g.logo.right, cy + Scale(kPin, dpi_) / 2};
     if (PtInRect(&pin, client)) return kItemPin;
     if (PtInRect(&g.handle, client)) return kItemHandle;
-    if (hover_ == kItemPlus && drag_.item < 0 && PtInRect(&growRect_, client)) return kItemPlus;  // the grown dispenser
     if (PtInRect(&pagePrev_, client)) return kItemPagePrev;
     if (PtInRect(&pageNext_, client)) return kItemPageNext;
     for (size_t i = 0; i < pageDots_.size(); ++i)
@@ -1567,7 +1361,7 @@ int Organizer::ItemAt(POINT client) const {
     for (size_t i = 0; i < clipRects_.size(); ++i)
         if (PtInRect(&clipRects_[i], client)) return kItemClip + (int)i;
     if (PtInRect(&dockRect_, client)) return kItemDock;
-    if (PtInRect(&restRect_, client)) return kItemPlus;  // the dispenser itself, not the rest of its row
+    if (PtInRect(&restRect_, client)) return kItemPlus;  // "새 메모"
     if (PtInRect(&memoMoreRect_, client)) return kItemMemoMore;
     if (PtInRect(&clipMoreRect_, client)) return kItemClipMore;
     return -1;
@@ -1977,36 +1771,6 @@ LRESULT Organizer::OnTray(UINT msg, WPARAM wp, LPARAM lp) {
                 RenderPeek();
                 return 0;
             }
-            if (wp == kTimerSheet) {
-                if (NowMs() - launchAt_ >= kNextMs && NowMs() - upAt_ >= kGrowMs) {
-                    launchAt_ = 0;
-                    KillTimer(tray_, kTimerSheet);
-                }
-                RenderTray();
-                return 0;
-            }
-            if (wp == kTimerFly) {
-                bool flying = false;
-                for (size_t i = 0; i < flights_.size(); ++i) {
-                    Flight& f = flights_[i];
-                    if (!f.start) continue;
-                    double t = (NowMs() - f.start) / kFlyMs;
-                    if (t < 1) {
-                        RenderFlight(f, t);
-                        flying = true;
-                        continue;
-                    }
-                    // There: the memo's own window takes the flying sheet's place (the tray stays as it is, for
-                    // the next one).
-                    f.start = 0;
-                    RECT at = f.to;
-                    HWND sheet = f.hwnd;
-                    OpenMemoWindow(f.path, {(at.left + at.right) / 2, (at.top + at.bottom) / 2}, &at);
-                    ShowWindow(sheet, SW_HIDE);
-                }
-                if (!flying) KillTimer(tray_, kTimerFly);
-                return 0;
-            }
             if (wp == kTimerFlip) {  // something carried still rests on a pager arrow: the next page, and again
                 if (flipDir_ && ShowPage(page_ + flipDir_)) {
                     SetTimer(tray_, kTimerFlip, kFlipRepeatMs, nullptr);
@@ -2156,10 +1920,6 @@ LRESULT Organizer::OnTray(UINT msg, WPARAM wp, LPARAM lp) {
             int hc = ItemAt(p);
             if (hc != hover_) {
                 hover_ = hc;
-                if (hc == kItemPlus) {  // the dispenser grows, drawn frame by frame
-                    upAt_ = NowMs();
-                    SetTimer(tray_, kTimerSheet, 15, nullptr);
-                }
                 RenderTray();
                 if (hc >= kItemMemo && hc < kItemPlus) ShowPeek(hc - kItemMemo);
                 else HidePeek();

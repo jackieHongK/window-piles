@@ -1,6 +1,6 @@
 // "설정 · 사용법": one card in the middle of the screen with two tabs. 설정 holds everything that can be
-// set (start with Windows, show or hide the app's surfaces, the edge organizer: on/off, side, slide,
-// material; the memo folder); 사용법 is the how-to (first run, menus, second launch).
+// set (start with Windows, show or hide the app's surfaces, the edge panel: on/off, display, side, slide;
+// the memo folder); 사용법 is the how-to (first run, menus, second launch).
 #pragma once
 
 #include <windows.h>
@@ -23,7 +23,6 @@ struct AppSettings {
     bool right = true;       // ... on the right edge
     std::wstring monitor;    // ... of this display (device name, common/displays.h)
     bool slide = true;       // ... its drawer slides out
-    std::string material = "walnut";
     std::wstring memoDir;
     bool roundBullets = true;  // a memo's "- " list shown with round bullets
 };
@@ -67,8 +66,8 @@ private:
     std::vector<Step> steps_;
     std::vector<Row> rows_;
     std::vector<std::pair<int, RECT>> sections_;  // index into kSections, title rect
-    std::vector<RECT> swatches_;
-    RECT tabsRect_{}, tabRects_[2]{}, sideRects_[2]{}, materialNameRect_{}, folderRect_{}, folderButton_{};
+    std::vector<RECT> groups_;                    // each section's rows sit in one bordered group
+    RECT tabsRect_{}, tabRects_[2]{}, sideRects_[2]{}, folderRect_{}, folderButton_{};
     std::vector<DisplayInfo> displays_;  // as connected when the window was laid out
     std::vector<RECT> displayRects_;     // one button per display
     RECT identifyRect_{};                // "식별": each display shows its number

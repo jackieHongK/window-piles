@@ -274,8 +274,8 @@ int wmain(int argc, wchar_t** argv) {
         snprintf(buf, sizeof(buf), "1) 끄는 중 모든 모니터에 새 더미 바 표시 (%zu/%d)", bars.size(), MonitorCount());
         Check((int)bars.size() == MonitorCount(), buf);
         RECT barCard{bar.x - S(150), bar.y - S(28), bar.x + S(150), bar.y + S(28)};
-        Sample s = SampleScreen(barCard, RGB(24, 24, 27), 30);
-        Check(s.bgFraction > 0.5, "1) 바 위에 올리면 진한 강조색으로 바뀜");
+        Sample s = SampleScreen(barCard, RGB(0x4c, 0x5f, 0xd5), 30);
+        Check(s.bgFraction > 0.5, "1) 바 위에 올리면 강조색으로 바뀜");
         SaveShot(L"1_bar_hot", Inflate(barCard, S(40)));
     });
     Check(PumpUntil([&] { return !IsWindowVisible(w1); }, 5000), "1) 바에 놓은 창이 숨겨짐");  // after the preview capture
@@ -311,7 +311,7 @@ int wmain(int argc, wchar_t** argv) {
         // The frame must really be on screen, not just exist: sample the top and left strips.
         RECT top{mi.rcMonitor.left + S(200), mi.rcMonitor.top, mi.rcMonitor.left + S(260), mi.rcMonitor.top + S(2)};
         RECT left{mi.rcMonitor.left, mi.rcMonitor.top + S(300), mi.rcMonitor.left + S(2), mi.rcMonitor.top + S(360)};
-        COLORREF pileColor = RGB(51, 126, 169);  // first new pile = 파랑
+        COLORREF pileColor = RGB(0x2f, 0x80, 0xed);  // first new pile = 파랑 (theme::kPresets)
         Sample st = SampleScreen(top, pileColor, 40), sl = SampleScreen(left, pileColor, 40);
         char fb[128];
         snprintf(fb, sizeof(fb), "3) 화면 테두리가 실제로 보임 (위 %.0f%%, 왼쪽 %.0f%%)", st.bgFraction * 100,

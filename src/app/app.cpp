@@ -234,9 +234,8 @@ Organizer::Place LoadOrganizerPlace() {
     GetPrivateProfileStringW(L"organizer", L"monitor", L"", buf, 64, ini.c_str());
     p.monitor = buf;
     p.slide = GetPrivateProfileIntW(L"organizer", L"slide", 1, ini.c_str()) != 0;
-    GetPrivateProfileStringW(L"organizer", L"material", L"walnut", buf, 64, ini.c_str());
-    p.material = Utf8(buf);
     p.pinned = GetPrivateProfileIntW(L"organizer", L"pinned", 0, ini.c_str()) != 0;
+    WritePrivateProfileStringW(L"organizer", L"material", nullptr, ini.c_str());  // left by versions with materials
     return p;
 }
 
@@ -246,7 +245,6 @@ void SaveOrganizerPlace(const Organizer::Place& p) {
     WritePrivateProfileStringW(L"organizer", L"y", std::to_wstring(p.yPermille).c_str(), ini.c_str());
     WritePrivateProfileStringW(L"organizer", L"monitor", p.monitor.c_str(), ini.c_str());
     WritePrivateProfileStringW(L"organizer", L"slide", p.slide ? L"1" : L"0", ini.c_str());
-    WritePrivateProfileStringW(L"organizer", L"material", Widen(p.material).c_str(), ini.c_str());
     WritePrivateProfileStringW(L"organizer", L"pinned", p.pinned ? L"1" : L"0", ini.c_str());
 }
 
@@ -335,7 +333,6 @@ int App::Run() {
             s.right = p.right;
             s.monitor = OrganizerDisplay(p);
             s.slide = p.slide;
-            s.material = p.material;
             s.memoDir = MemoDir();
             s.roundBullets = MemoRoundBullets();
             return s;
@@ -369,11 +366,10 @@ int App::Run() {
             }
             Organizer::Place place = organizer_ ? organizer_->place() : LoadOrganizerPlace();
             bool moved = place.right != s.right || OrganizerDisplay(place) != s.monitor;
-            if (!moved && place.slide == s.slide && place.material == s.material) return;
+            if (!moved && place.slide == s.slide) return;
             place.right = s.right;
             place.monitor = s.monitor;
             place.slide = s.slide;
-            place.material = s.material;
             SaveOrganizerPlace(place);
             if (!organizer_) return;
             if (moved) {
@@ -382,7 +378,6 @@ int App::Run() {
                 organizer_->Refresh();
             } else {
                 organizer_->SetSlide(s.slide);
-                organizer_->SetMaterial(s.material);
             }
         });
 
@@ -455,7 +450,6 @@ int App::RestoreSavedPiles() {
         p->name = sp.name;
         p->customName = sp.customName;
         p->color = sp.color;
-        p->material = sp.material;
         p->docked = sp.docked;
         p->dockOrder = sp.dockOrder;
         p->pos = sp.pos;
@@ -556,7 +550,6 @@ void App::PersistNow(bool background) {
         sp.name = p->name;
         sp.customName = p->customName;
         sp.color = p->color;
-        sp.material = p->material;
         sp.docked = p->docked;
         sp.dockOrder = p->dockOrder;
         sp.pos = p->pos;
@@ -1099,12 +1092,11 @@ void App::OnPileRename(Pile& pile) {
 
 void App::EditStyle(Pile& pile, POINT anchor) {
     int pileId = pile.id;
-    PileStyle current{pile.name, pile.color, pile.material}, result;
+    PileStyle current{pile.name, pile.color}, result;
     bool wasCustom = pile.customName;
     auto preview = [this, pileId](const PileStyle& s) {
         if (Pile* p = FindPile(pileId)) {
             p->color = s.color;
-            p->material = s.material;
             if (!s.name.empty()) p->name = s.name;
             p->view->Render();
             if (p->active && frame_) UpdateFrame();
@@ -1115,12 +1107,10 @@ void App::EditStyle(Pile& pile, POINT anchor) {
     if (!p) return;
     if (saved) {
         p->color = result.color;
-        p->material = result.material;
         p->customName = !result.name.empty();
         if (p->customName) p->name = result.name;
     } else {
         p->color = current.color;
-        p->material = current.material;
         p->name = current.name;
         p->customName = wasCustom;
     }
@@ -1929,12 +1919,12 @@ void App::OnOrganizerMenu(Pile* pile, POINT pt) {
         return;
     }
     if (!organizer_) return;
-    // Quick things here; side, slide, material and the rest are in 설정 · 사용법.
+    // Quick things here; side, slide and the rest are in 설정 · 사용법.
     std::vector<MenuItem> items = {
         {kMenuMemoFolder, L"메모 폴더 열기", L".txt 파일"},
-        {kMenuHelp, L"Sideck 설정…", L"위치 · 재질 · 서랍"},
+        {kMenuHelp, L"Sideck 설정…", L"위치 · 패널 · 메모"},
         {},
-        {kMenuOrganizer, L"가장자리 Sideck 끄기", L"카드는 바탕화면으로"},
+        {kMenuOrganizer, L"가장자리 패널 끄기", L"카드는 바탕화면으로"},
     };
     UINT id = ShowMenu(items, pt);
     if (id == kMenuMemoFolder) ShellExecuteW(nullptr, L"open", MemoDir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -2015,6 +2005,28 @@ void App::Revalidate() {
         if (uiHidden_) organizer_->SetVisible(false);
         organizer_->Refresh();
     }
+}
+
+void App::OnThemeChanged() {
+    if (GetEnvironmentVariableW(L"WINDOWPILES_THEME", nullptr, 0)) return;  // pinned (main.cpp)
+    if (!theme::ApplyTheme(theme::SystemPrefersDark())) return;
+    Log("theme: %s", theme::IsDark() ? "dark" : "light");
+    for (auto& p : piles_) p->view->Render();
+    UpdateFrame();
+    if (organizer_) {  // built again, as after a display change: every part of it drawn in the new colors
+        organizer_ = std::make_unique<Organizer>(*this, organizer_->place());
+        if (uiHidden_) organizer_->SetVisible(false);
+        organizer_->Refresh();
+    }
+    RestyleMemoWindows();
+    // The app's ordinary windows (설정 · 사용법, memos, 작업 기록): their DWM border and a repaint.
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND h, LPARAM) -> BOOL {
+        if (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_LAYERED) return TRUE;  // drawn by their owners above
+        COLORREF border = theme::kBorder;
+        DwmSetWindowAttribute(h, 34, &border, sizeof(border));  // DWMWA_BORDER_COLOR
+        RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+        return TRUE;
+    }, 0);
 }
 
 void App::DisplaysChanging() {
@@ -2320,6 +2332,7 @@ LRESULT App::HandleMain(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_SETTINGCHANGE:
             if (wp == SPI_SETWORKAREA) DisplaysChanging();  // the taskbar moved to a display that came back
+            if (lp && wcscmp((const wchar_t*)lp, L"ImmersiveColorSet") == 0) OnThemeChanged();
             break;
         case WM_POWERBROADCAST:
             if (wp == PBT_APMSUSPEND) PauseActivity(L"sleep");

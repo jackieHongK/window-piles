@@ -18,7 +18,6 @@ constexpr int kMargin = 14;  // room for the shadow around a bar
 // drop below it. With a pile open, its "add here" target hangs there instead (ui/work_frame.cpp) and the
 // bars come right under it.
 constexpr int kSnapLane = 24, kBarTopBelowAdd = kSnapLane + 64 + 8;
-constexpr COLORREF kDestructive = RGB(220, 38, 38);  // shadcn destructive (red-600)
 
 }  // namespace
 
@@ -231,7 +230,7 @@ void DragWatcher::RenderBar(Bar& b) {
     std::wstring title, sub;
     COLORREF bg, fg, subFg;
     if (b.state == BarState::Hot) {
-        bg = remove ? kDestructive : kPrimary, fg = kPrimaryFg, subFg = remove ? RGB(254, 226, 226) : kPrimarySubtleFg;
+        bg = remove ? kDanger : kPrimary, fg = kPrimaryFg, subFg = remove ? kDangerSoft : kPrimarySubtleFg;
         title = remove ? L"－  여기에 놓아 빼기" : L"＋  여기에 놓기";
         sub = remove ? L"손을 떼면 더미에서 빠져요" : L"손을 떼면 새 더미가 생겨요";
     } else if (b.state == BarState::Blocked) {
@@ -240,24 +239,24 @@ void DragWatcher::RenderBar(Bar& b) {
         sub = L"관리자 권한 창이나 대화상자는 제외돼요";
     } else {
         // "빼기" is tinted red even at rest: it takes a window out.
-        bg = remove ? RGB(254, 226, 226) : kBackground, fg = remove ? kDestructive : kForeground;
-        subFg = remove ? RGB(185, 28, 28) : kMutedFg;
+        bg = remove ? kDangerSoft : kBackground, fg = remove ? kDanger : kForeground;
+        subFg = remove ? kDanger : kMutedFg;
         title = remove ? L"－  이 더미에서 빼기" : L"＋  새 더미";
         sub = remove ? L"'" + pileName_ + L"'에서 꺼내요" : L"창을 여기에 놓으면 새 더미가 생겨요";
     }
-    c.Shadow(hang ? RECT{card.left, 0, card.right, card.bottom} : card, radius, S(12), S(4), b.state == BarState::Hot ? 90 : 60);
+    c.Shadow(hang ? RECT{card.left, 0, card.right, card.bottom} : card, radius, S(12), S(4), Shade(b.state == BarState::Hot ? 40 : 26), kShadow);
     c.FillRoundRect(card, radius, bg);
     if (b.state == BarState::Idle) {
         // Dashed outline reads as "drop here" and keeps the white bar visible on white windows.
         RECT inset{label.left + S(5), label.top + S(5), label.right - S(5), label.bottom - S(5)};
         c.StrokeRoundRect(card, radius, 1, kBorder);
         c.DashedRoundRect(inset, S(kRadius), std::max(1, S(1) + S(1) / 2), S(6), S(4),
-                          remove ? RGB(252, 165, 165) : kBorderStrong);
+                          remove ? kDanger : kBorderStrong);
     } else if (b.state == BarState::Blocked) {
         c.StrokeRoundRect(card, radius, 1, kBorder);
     }
     RECT tr{label.left + S(12), label.top + S(13), label.right - S(12), label.top + S(13) + S(22)};
-    c.Text(title, tr, fg, S(15), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    c.Text(title, tr, fg, S(kTextLg), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     RECT sr{label.left + S(12), tr.bottom + S(1), label.right - S(12), tr.bottom + S(1) + S(18)};
     c.Text(sub, sr, subFg, S(12), false, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     c.Present(b.hwnd, b.pos);

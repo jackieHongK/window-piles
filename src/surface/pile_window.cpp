@@ -6,7 +6,6 @@
 #include <string>
 
 #include "common/win_util.h"
-#include "ui/material.h"
 #include "ui/theme.h"
 
 namespace wp {
@@ -26,7 +25,6 @@ constexpr int kCardW = kPad * 2 + kThumbW + kStep * 2;
 constexpr int kThumbsH = kPadY * 2 + kThumbH + kStepY * 2;
 constexpr int kMissingTitleH = 26, kMissingRowH = 28, kMissingMoreH = 22, kMissingMaxRows = 4;
 constexpr int kFilesMaxRows = 3;  // a longer file list folds into "외 N개 더" so the card stays tidy
-constexpr COLORREF kBadge = RGB(239, 68, 68);  // notification red (shadcn red-500)
 
 void RegisterOnce() {
     static bool done = false;
@@ -208,44 +206,38 @@ void PileWindow::Render() {
 
     Canvas c(size_.cx, size_.cy);
     RECT card{margin_, margin_, size_.cx - margin_, size_.cy - margin_};
-    int radius = S(1);  // a sheet of paper: barely rounded
-    c.Shadow(card, radius, S(10), S(3), hot_ ? 70 : 45, kForeground);  // warm ink, not gray
-    // One clean sheet (no stacked layers behind it) of the chosen material; text on it follows its tone.
-    FillMaterial(c, card, radius, pile_.material, dpi);
-    bool dark = kMaterials[ClampMaterial(pile_.material)].dark;
-    COLORREF bodyFg = dark ? RGB(244, 238, 230) : kForeground;
-    COLORREF bodySubtle = dark ? RGB(228, 220, 209) : kSubtleFg;
-    COLORREF bodyMuted = dark ? RGB(200, 190, 178) : kMutedFg;
-    COLORREF bodyRule = dark ? RGB(255, 255, 255) : kBorder;
-    BYTE ruleAlpha = dark ? 50 : 255;
+    int radius = S(kRadiusLg);  // a card (design system: cards and panels are 10)
+    // The design system's pop shadow: soft and low, the 1 px outline drawn last.
+    c.Shadow(card, radius, S(16), S(4), Shade(hot_ ? 40 : 26), kShadow);
+    c.FillRoundRect(card, radius, kBackground);
+    const COLORREF bodyFg = kForeground, bodySubtle = kSubtleFg, bodyMuted = kMutedFg, bodyRule = kBorder;
+    const BYTE ruleAlpha = 255;
 
-    // Title bar in the pile's color (rounded top, straight bottom), drawn over the material.
+    // Header on the card itself: the pile's color only as a dot, the name, the count as a quiet pill.
     RECT header{card.left, card.top, card.right, card.top + S(kHeaderH)};
-    c.FillRoundRect(header, radius, pile_.color);
-    c.FillRoundRect({header.left, header.bottom - radius, header.right, header.bottom}, 0, pile_.color);
-    COLORREF onColor = ContrastText(pile_.color);
     std::wstring count = hasMembers                ? CountText(pile_)
                          : !pile_.missing.empty() ? L"닫힌 창 " + std::to_wstring(pile_.missing.size())
                                                   : L"파일 " + std::to_wstring(pile_.files.size());
-    SIZE cs = c.MeasureText(count, S(12), true);
-    RECT pill{header.right - S(12) - cs.cx - S(16), header.top + S(7), header.right - S(12), header.bottom - S(7)};
-    c.FillRoundRect(pill, S(10), onColor == kForeground ? RGB(0, 0, 0) : RGB(255, 255, 255), 40);
-    c.Text(count, pill, onColor, S(12), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SIZE cs = c.MeasureText(count, S(kTextSm), true);
+    RECT pill{header.right - S(12) - cs.cx - S(16), header.top + S(8), header.right - S(12), header.bottom - S(6)};
+    c.FillRoundRect(pill, (pill.bottom - pill.top) / 2, kActive);
+    c.Text(count, pill, kSubtleFg, S(kTextSm), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    int dotX = header.left + S(14), dotY = (header.top + S(2) + header.bottom) / 2;
+    c.FillRoundRect({dotX, dotY - S(4), dotX + S(8), dotY + S(4)}, S(4), pile_.color);
     // Title text; hovering it shows a pencil and a soft highlight: click to rename in place.
     int pencil = S(22);
-    int nameLeft = header.left + S(14), nameMax = pill.left - S(10) - pencil - S(4) - nameLeft;
-    int nameW = std::min<int>(c.MeasureText(pile_.name, S(14), true).cx, std::max(0, nameMax));
-    RECT nameR{nameLeft, header.top, nameLeft + nameW, header.bottom};
-    pencilRect_ = {nameR.right + S(4), header.top + (S(kHeaderH) - pencil) / 2, nameR.right + S(4) + pencil,
-                   header.top + (S(kHeaderH) - pencil) / 2 + pencil};
-    nameZone_ = {nameR.left - S(6), header.top + S(5), pencilRect_.right + S(2), header.bottom - S(5)};
+    int nameLeft = dotX + S(8) + S(8), nameMax = pill.left - S(10) - pencil - S(4) - nameLeft;
+    int nameW = std::min<int>(c.MeasureText(pile_.name, S(kTextMd), true).cx, std::max(0, nameMax));
+    RECT nameR{nameLeft, header.top + S(2), nameLeft + nameW, header.bottom};
+    pencilRect_ = {nameR.right + S(4), nameR.top + (nameR.bottom - nameR.top - pencil) / 2, nameR.right + S(4) + pencil,
+                   nameR.top + (nameR.bottom - nameR.top - pencil) / 2 + pencil};
+    nameZone_ = {nameR.left - S(6), header.top + S(6), pencilRect_.right + S(2), header.bottom - S(4)};
     renameRect_ = {header.left + S(6), header.top + S(4), pill.left - S(8), header.bottom - S(4)};
     if (hoverName_) {
-        COLORREF tint = onColor == kForeground ? RGB(0, 0, 0) : RGB(255, 255, 255);
-        c.FillRoundRect(nameZone_, S(kRadiusSm), tint, 36);
-        c.Glyph(0xE70F, pencilRect_, onColor, S(13));  // Edit
+        c.FillRoundRect(nameZone_, S(kRadius), kMuted);
+        c.Glyph(0xE70F, pencilRect_, kSubtleFg, S(12));  // Edit
     }
-    c.Text(pile_.name, nameR, onColor, S(14), true, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    c.Text(pile_.name, nameR, kForeground, S(kTextMd), true, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     int y = header.bottom;
     if (hasMembers) {
@@ -258,7 +250,7 @@ void PileWindow::Render() {
             const Member& m = *front[k];
             int x = card.left + S(kPad + kStep * k), ty = bodyTop + S(kStepY * (2 - k));
             RECT box{x, ty, x + S(kThumbW), ty + S(kThumbH)};
-            c.Shadow(box, S(kRadiusSm), S(4), S(1), 30, kForeground);
+            c.Shadow(box, S(kRadiusSm), S(4), S(1), Shade(30), kShadow);
             c.FillRoundRect(box, S(kRadiusSm), kMuted);
             if (!m.snapshot.empty()) {
                 Image strip = TopStrip(m.snapshot);
@@ -272,8 +264,8 @@ void PileWindow::Render() {
             std::wstring more = L"+" + std::to_wstring(n - Pile::kPreviews);
             SIZE ms = c.MeasureText(more, S(12), true);
             RECT badge{card.right - S(kPad) - ms.cx - S(14), bodyTop + S(4), card.right - S(kPad) - S(4), bodyTop + S(26)};
-            c.FillRoundRect(badge, S(11), kPrimary, 235);
-            c.Text(more, badge, kPrimaryFg, S(12), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            c.FillRoundRect(badge, S(11), kForeground, 200);
+            c.Text(more, badge, kBackground, S(12), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
         // Open but not the active pile (e.g. after "모든 창 꺼내기"): say so, click folds it.
         if (!pile_.folded) {
@@ -291,9 +283,6 @@ void PileWindow::Render() {
         y += S(kThumbsH);
     }
 
-    // Text only shows on opaque pixels: on a see-through material the lists sit on a frosted plate.
-    if ((!pile_.files.empty() || !pile_.missing.empty()) && kMaterials[ClampMaterial(pile_.material)].translucent)
-        c.FillRoundRect({card.left + S(4), y + S(4), card.right - S(4), card.bottom - S(4)}, S(kRadius), RGB(250, 251, 253));
     bool above = hasMembers;  // something above the next list: separate it with a rule
 
     // Files and folders kept with the pile, opened together with it: "name | type", like the reopen list.
@@ -313,7 +302,7 @@ void PileWindow::Render() {
             bool hot = i == hoverFile_;
             RECT row{card.left + S(6), y, card.right - S(6), y + S(kMissingRowH)};
             fileRects_.push_back(row);
-            if (hot) c.FillRoundRect(row, S(kRadiusSm), dark ? RGB(255, 255, 255) : kMuted, dark ? 40 : 255);
+            if (hot) c.FillRoundRect(row, S(kRadiusSm), kMuted);
             int ix = row.left + S(8), iy = row.top + (S(kMissingRowH) - S(16)) / 2;
             if (exists) {  // a gone file has no icon: leave the slot empty rather than a blank tile
                 c.FillRoundRect({ix, iy, ix + S(16), iy + S(16)}, S(3), hot ? kMuted : kBackground);
@@ -329,7 +318,7 @@ void PileWindow::Render() {
             int typeW = std::min<int>(c.MeasureText(type, S(12), false).cx, (right - left) * 2 / 5);
             RECT typeR{right - typeW, row.top, right, row.bottom};
             int divider = typeR.left - S(8);
-            c.FillRoundRect({divider, row.top + S(8), divider + 1, row.bottom - S(8)}, 0, bodyRule, dark ? 90 : 255);
+            c.FillRoundRect({divider, row.top + S(8), divider + 1, row.bottom - S(8)}, 0, bodyRule);
             c.Text(LeafName(path), {left, row.top, divider - S(8), row.bottom}, exists ? bodySubtle : bodyMuted, S(12), false,
                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             c.Text(type, typeR, bodyMuted, S(12), false, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -360,7 +349,7 @@ void PileWindow::Render() {
             RECT row{card.left + S(6), y, card.right - S(6), y + S(kMissingRowH)};
             missingRects_.push_back(row);  // canvas coords == client coords
             bool canOpen = !mw.exePath.empty();
-            if (i == hoverMissing_ && canOpen) c.FillRoundRect(row, S(kRadiusSm), dark ? RGB(255, 255, 255) : kMuted, dark ? 40 : 255);
+            if (i == hoverMissing_ && canOpen) c.FillRoundRect(row, S(kRadiusSm), kMuted);
             int ix = row.left + S(8), iy = row.top + (S(kMissingRowH) - S(16)) / 2;
             c.FillRoundRect({ix, iy, ix + S(16), iy + S(16)}, S(3), i == hoverMissing_ && canOpen ? kMuted : kBackground);
             c.DrawIcon(IconFor(mw.exePath), ix, iy, S(16));
@@ -395,9 +384,9 @@ void PileWindow::Render() {
         RECT b{cx - w / 2, cy - h / 2, cx - w / 2 + w, cy - h / 2 + h};
         RECT ring{b.left - S(2), b.top - S(2), b.right + S(2), b.bottom + S(2)};
         c.Shadow(ring, h / 2 + S(2), S(4), S(1), 70);
-        c.FillRoundRect(ring, h / 2 + S(2), RGB(255, 255, 255));
-        c.FillRoundRect(b, h / 2, kBadge);
-        if (!txt.empty()) c.Text(txt, b, RGB(255, 255, 255), S(14), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        c.FillRoundRect(ring, h / 2 + S(2), kBackground);
+        c.FillRoundRect(b, h / 2, kDanger);
+        if (!txt.empty()) c.Text(txt, b, kPrimaryFg, S(kTextSm), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
     c.Present(hwnd_, pile_.pos, standIn_ ? 0 : 255);
 }

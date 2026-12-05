@@ -14,6 +14,8 @@ $zip = "$root\build\dist\$name.zip"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item "$root\build\bin\Release\WindowPiles.exe" $stage
+# The exe embeds Pretendard; the OFL asks for its license to go along.
+Copy-Item "$root\assets\fonts\OFL.txt" (Join-Path $stage "Pretendard-OFL.txt")
 
 # The readme's file name is Korean; looked up by glob so this script stays ASCII (PS 5.1 reads BOM-less scripts as ANSI).
 $readme = Get-ChildItem "$PSScriptRoot\release\*.txt" | Select-Object -First 1

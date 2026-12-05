@@ -99,7 +99,7 @@ void Paint(List& l, HDC dc) {
                 for (int cy = 0; cy < 6; ++cy)
                     for (int cx = 0; cx < 6; ++cx)
                         c.FillRoundRect({tr.left + cx * t / 6, tr.top + cy * t / 6, tr.left + (cx + 1) * t / 6, tr.top + (cy + 1) * t / 6}, 0,
-                                        (cx + cy) % 2 ? RGB(232, 232, 232) : RGB(250, 250, 250));
+                                        (cx + cy) % 2 ? kActive : kBackground);
                 c.BlendImage(row.thumb, tr.left, tr.top);
             } else {
                 c.DrawImage(row.thumb, tr, l.S(4));
