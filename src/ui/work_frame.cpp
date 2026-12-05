@@ -89,7 +89,6 @@ void WorkFrame::Destroy() {
         if (p.tab) {
             SetWindowLongPtrW(p.tab, GWLP_USERDATA, 0);
             RemovePropW(p.tab, L"WindowPiles.interrupt");
-            RemovePropW(p.tab, L"WindowPiles.strays");
             DestroyWindow(p.tab);
         }
     }
@@ -188,7 +187,7 @@ void WorkFrame::Update() {
 void WorkFrame::RenderTab(Part& p) {
     using namespace theme;
     auto S = [&](int v) { return Scale(v, p.dpi); };
-    p.interruptR = p.strayR = p.strayX = {};
+    p.interruptR = {};
     if (dropMode_) {
         // Bigger, explicit drop target: "drop the window here to add it to this pile".
         int open = 0;
@@ -223,16 +222,17 @@ void WorkFrame::RenderTab(Part& p) {
     for (auto& m : pile_.members) open += !m.hidden;
     // Away: "딴 일 중" and the way back. Open: name, count, the bundling offer, "잠깐 딴 일", "접기".
     std::wstring name = away_ ? L"딴 일 중" : pile_.name;
-    std::wstring status = away_ ? L"'" + pile_.name + L"' 접어 둠" : L"작업 중 · 창 " + std::to_wstring(open) + L"개";
-    std::wstring stray = strays_ > 0 && !away_ ? L"새 창 " + std::to_wstring(strays_) + L"개 따로 묶기" : L"";
+    // Kept short so the tab doesn't grow: the window count is a round badge, 접기 only its arrow.
+    std::wstring status = away_ ? L"'" + pile_.name + L"' 접어 둠" : L"";
+    std::wstring count = away_ ? L"" : std::to_wstring(open);
     std::wstring interrupt = away_ ? L"" : L"잠깐 딴 일";
-    std::wstring fold = away_ ? L"돌아가기 ▾" : L"접기 ▴";
-    int nameW = std::min<int>(MeasureUiText(name, S(12), true).cx, S(260));
-    int statusW = std::min<int>(MeasureUiText(status, S(12), false).cx, S(260));
-    int strayW = stray.empty() ? 0 : MeasureUiText(stray, S(12), true).cx + S(18) + S(20) + S(8);  // + its ×
+    std::wstring fold = away_ ? L"돌아가기 ▾" : L"▴";
+    int nameW = std::min<int>(MeasureUiText(name, S(12), true).cx, S(200));
+    int statusW = status.empty() ? 0 : std::min<int>(MeasureUiText(status, S(12), false).cx, S(200)) + S(10);
+    int countW = count.empty() ? 0 : std::max<int>(S(18), MeasureUiText(count, S(11), true).cx + S(10)) + S(8);
     int interruptW = interrupt.empty() ? 0 : MeasureUiText(interrupt, S(12), true).cx + S(18) + S(6);
-    int foldW = MeasureUiText(fold, S(12), true).cx + S(18);
-    int w = S(14) + S(8) + S(8) + nameW + S(10) + statusW + S(12) + strayW + interruptW + foldW + S(6);
+    int foldW = away_ ? MeasureUiText(fold, S(12), true).cx + S(18) : S(26);
+    int w = S(14) + S(8) + S(8) + nameW + S(8) + countW + statusW + S(4) + interruptW + foldW + S(6);
     int h = S(kTabH), m = S(kTabMargin);
 
     Canvas c(w + 2 * m, h + m);
@@ -249,21 +249,19 @@ void WorkFrame::RenderTab(Part& p) {
     c.FillRoundRect({x, h / 2 - S(4), x + S(8), h / 2 + S(4)}, S(4), fg, 230);
     x += S(8) + S(8);
     c.Text(name, {x, 0, x + nameW, h}, fg, S(12), true, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    x += nameW + S(10);
-    c.Text(status, {x, 0, x + statusW, h}, fg, S(12), false, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    x += statusW + S(12);
-    if (strayW) {
-        // Windows opened meanwhile and left out (the key forgotten): an outlined offer, its × to leave them be.
-        RECT r{x, S(5), x + strayW - S(8), h - S(5)};
-        c.FillRoundRect(r, S(8), chip, 25);
-        c.StrokeRoundRect(r, S(8), std::max(1, S(1)), fg, 200);
-        p.strayX = {r.right - S(20), r.top, r.right, r.bottom};
-        p.strayR = {r.left, r.top, p.strayX.left, r.bottom};
-        c.Text(stray, p.strayR, fg, S(12), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        c.Text(L"×", {p.strayX.left - S(4), r.top, p.strayX.right, r.bottom}, fg, S(13), false,
-               DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        x += strayW;
+    x += nameW + S(8);
+    if (countW) {  // how many windows are out: a round badge in the tab's text color
+        int bw = countW - S(8), bh = S(18);
+        RECT b{x, (h - bh) / 2, x + bw, (h + bh) / 2};
+        c.FillRoundRect(b, bh / 2, fg, 230);
+        c.Text(count, b, bg, S(11), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        x += countW;
     }
+    if (statusW) {
+        c.Text(status, {x, 0, x + statusW - S(10), h}, fg, S(12), false, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        x += statusW;
+    }
+    x += S(4);
     if (interruptW) {
         p.interruptR = {x, S(5), x + interruptW - S(6), h - S(5)};
         c.FillRoundRect(p.interruptR, S(8), chip, hover_ ? 70 : 45);
@@ -276,7 +274,6 @@ void WorkFrame::RenderTab(Part& p) {
     // Where the buttons are (client px, x | y << 16), for the end-to-end test.
     auto at = [](const RECT& r) { return (HANDLE)(INT_PTR)(IsRectEmpty(&r) ? 0 : MAKELONG((r.left + r.right) / 2, (r.top + r.bottom) / 2)); };
     SetPropW(p.tab, L"WindowPiles.interrupt", at(p.interruptR));
-    SetPropW(p.tab, L"WindowPiles.strays", at(p.strayR));
 
     const RECT& r = p.monitorRect;
     int tx = (r.left + r.right - w) / 2;
@@ -294,12 +291,6 @@ bool WorkFrame::HitTab(POINT pt) const {
 void WorkFrame::SetHot(bool hot) {
     if (hot == hot_) return;
     hot_ = hot;
-    for (auto& p : parts_) RenderTab(p);
-}
-
-void WorkFrame::SetStrays(int count) {
-    if (count == strays_) return;
-    strays_ = count;
     for (auto& p : parts_) RenderTab(p);
 }
 
@@ -348,8 +339,6 @@ LRESULT CALLBACK WorkFrame::TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     if (p.tab == h) part = &p;
                 // Each may destroy this frame: nothing may touch `self` afterwards.
                 if (self->away_ || (part && PtInRect(&part->interruptR, pt))) self->host_.OnInterruptClick();
-                else if (part && PtInRect(&part->strayR, pt)) self->host_.OnStrays(self->pile_, true);
-                else if (part && PtInRect(&part->strayX, pt)) self->host_.OnStrays(self->pile_, false);
                 else self->host_.OnPileClick(self->pile_);
             }
             return 0;

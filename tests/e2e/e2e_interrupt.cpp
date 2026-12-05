@@ -7,9 +7,7 @@
 //   3. back at A                                                  → key: A folds again, desk clear,
 //                                                                   a "돌아가기" tab at the top
 //   4. click that tab                                             → A opens again
-//   5. window 4 opens while A is open, the key forgotten          → the tab offers "새 창 1개 따로 묶기";
-//                                                                   a click makes it a pile, A stays open
-//   6. the tab's "잠깐 딴 일" button                               → A folds, like the key
+//   5. window 4 is out too; the tab's "잠깐 딴 일" button          → A folds with it, like the key
 // Tab buttons are clicked with posted messages at the spots the app publishes (window properties).
 #include "poc_common.h"
 
@@ -124,7 +122,7 @@ int wmain(int argc, wchar_t** argv) {
     PumpUntil([&] { return IsWindowVisible(w[0]) && IsWindowVisible(w[1]) && IsWindowVisible(w[2]) && IsWindowVisible(w[3]); }, 3000);
     PumpFor(300);
     ShowWindow(w[2], SW_HIDE);  // opened later, when something comes up
-    ShowWindow(w[3], SW_HIDE);  // ... and later still, with the key forgotten
+    ShowWindow(w[3], SW_HIDE);  // ... and later still
 
     RECT work;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
@@ -186,25 +184,14 @@ int wmain(int argc, wchar_t** argv) {
     PumpFor(600);
     Check(reopened && !IsWindowVisible(w[2]) && Cards().size() == 1, "4) 탭 클릭: A가 다시 펼쳐짐 (창 3 더미는 카드로)");
 
-    // 5) a window opened while A is open and left out: offered on the tab after a while (checked every 10 s)
+    // 5) the tab's own interrupt button (window 4 out on the desk goes with A)
     ShowWindow(w[3], SW_SHOWNA);
-    bool offered = PumpUntil([] { HWND t = Tab(); return t && GetPropW(t, L"WindowPiles.strays") != nullptr; }, 25000);
-    Check(offered, "5) 탭에 '새 창 1개 따로 묶기'");
-    PumpFor(1500);  // long enough to be seen on screen
-    ClickTab(L"WindowPiles.strays");
-    bool bundled = PumpUntil([&] { return !IsWindowVisible(w[3]); }, 3000);
+    PumpFor(400);
+    Check(ClickTab(L"WindowPiles.interrupt"), "5) 탭에 '잠깐 딴 일' 버튼");
+    bool folded = PumpUntil([&] { return !IsWindowVisible(w[0]) && !IsWindowVisible(w[1]) && !IsWindowVisible(w[3]); }, 3000);
     PumpFor(600);
-    Check(bundled && IsWindowVisible(w[0]) && IsWindowVisible(w[1]), "5) 클릭: 창 4는 새 더미로 접히고 A는 그대로 펼쳐져 있음");
-    Check(Cards().size() == 2, "5) 카드 둘: 창 3 더미, 창 4 더미");
-    HWND t = Tab();
-    Check(t && !GetPropW(t, L"WindowPiles.strays"), "5) 묶은 뒤 제안이 사라짐");
-
-    // 6) the tab's own interrupt button
-    Check(ClickTab(L"WindowPiles.interrupt"), "6) 탭에 '잠깐 딴 일' 버튼");
-    bool folded = PumpUntil([&] { return !IsWindowVisible(w[0]) && !IsWindowVisible(w[1]); }, 3000);
-    PumpFor(600);
-    Check(folded && Cards().size() == 3, "6) 버튼: A가 접혀 카드 셋");
-
+    Check(folded && Cards().size() == 2, "5) 버튼: A가 창 4까지 품고 접혀 카드 둘");
+    Check(PumpUntil([] { return Tab() != nullptr; }, 2000), "5) 다시 '돌아가기' 탭");
     PostMessageW(FindWindowW(L"WindowPilesMain", nullptr), WM_ENDSESSION, TRUE, 0);
     WaitForSingleObject(app, 5000);
     CloseHandle(app);

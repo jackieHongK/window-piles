@@ -56,7 +56,6 @@ public:
     void OnFileRemove(Pile& pile, int index) override;
     void OnPileRename(Pile& pile) override;
     void OnInterruptClick() override { Interrupt(); }
-    void OnStrays(Pile& pile, bool bundle) override;
 
     // DragHost
     bool CanPile(HWND hwnd) override;
@@ -231,19 +230,13 @@ private:
     // pile, it folds together with the other windows out on the screen: the desk is clear for what came
     // up. With no pile open, the windows out become a new pile and the pile that was interrupted opens.
     void Interrupt();
-    std::vector<HWND> DeskWindows(bool minimizedToo = false);  // out on the screen (this desktop), in no pile
+    std::vector<HWND> DeskWindows();  // out on the screen (any display, this desktop), in no pile
     void UpdateAway();  // the "돌아가기" tab, while away from the interrupted pile
     std::unique_ptr<WorkFrame> away_;
     void SetInterruptKey(bool on);
     bool interruptKey_ = false;  // registered
     int interruptedPile_ = 0;    // the pile to go back to when the interruption is put away (0: none)
     bool interruptTold_ = false; // the "press again to go back" hint shown this run
-    // The key forgotten: windows opened while a pile is open, left out of it for a while, are offered on its
-    // tab to bundle into a pile of their own (or left be: they join deskAtOpen_).
-    std::vector<HWND> Strays();
-    void UpdateStrays();
-    std::vector<HWND> deskAtOpen_;         // out (or minimized) when the pile was opened: not strays
-    std::map<HWND, double> straySeen_;     // first seen out, NowMs
     bool journalDirty_ = false;
     bool flushPosted_ = false;
     std::vector<int> refreshIds_;  // piles to redraw at the next flush

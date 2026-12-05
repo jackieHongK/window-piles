@@ -1193,12 +1193,11 @@ void App::AddMember(Pile& pile, HWND hwnd, const WINDOWPLACEMENT& placement) {
     pile.members.push_back(std::move(m));
 }
 
-std::vector<HWND> App::DeskWindows(bool minimizedToo) {
+std::vector<HWND> App::DeskWindows() {
     std::vector<HWND> out;
     for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {  // front to back
         RECT r;
-        if (!CanPile(h) || PileOf(h)) continue;
-        if (IsIconic(h) ? !minimizedToo : !GetWindowRect(h, &r) || !HasArea(r)) continue;
+        if (!CanPile(h) || IsIconic(h) || PileOf(h) || !GetWindowRect(h, &r) || !HasArea(r)) continue;
         if (UsingTestDataDir() && WindowTitle(h).rfind(L"TW-", 0) != 0) continue;  // tests leave the user's windows be
         out.push_back(h);
     }
@@ -1253,48 +1252,6 @@ void App::UpdateAway() {
     away_.reset();
     if (uiHidden_ || quitting_ || ActivePile()) return;
     if (Pile* p = FindPile(interruptedPile_)) away_ = std::make_unique<WorkFrame>(*p, *this, true);
-}
-
-std::vector<HWND> App::Strays() {
-    std::vector<HWND> out;
-    if (!frame_) return out;
-    const double age = UsingTestDataDir() ? 1000 : 2 * 60 * 1000;  // ponytail: fixed age, no focus tracking
-    double now = NowMs();
-    std::map<HWND, double> seen;
-    for (HWND h : DeskWindows()) {
-        if (std::find(deskAtOpen_.begin(), deskAtOpen_.end(), h) != deskAtOpen_.end()) continue;
-        auto it = straySeen_.find(h);
-        double first = it == straySeen_.end() ? now : it->second;
-        seen[h] = first;
-        if (now - first >= age) out.push_back(h);
-    }
-    straySeen_ = std::move(seen);  // closed, minimized or put in a pile: forgotten
-    return out;
-}
-
-void App::UpdateStrays() {
-    if (frame_) frame_->SetStrays((int)Strays().size());
-}
-
-void App::OnStrays(Pile& pile, bool bundle) {
-    std::vector<HWND> strays = Strays();
-    if (strays.empty()) return;
-    int id = pile.id;
-    if (!bundle) {
-        deskAtOpen_.insert(deskAtOpen_.end(), strays.begin(), strays.end());
-    } else {
-        POINT cursor;
-        GetCursorPos(&cursor);
-        Pile& made = CreatePile(cursor);
-        for (HWND h : strays) {
-            WINDOWPLACEMENT wp{sizeof(wp)};
-            GetWindowPlacement(h, &wp);
-            AddMember(made, h, wp);
-        }
-        Log("strays: %zu windows left out of pile %d made pile %d", strays.size(), id, made.id);
-        Fold(made);
-    }
-    if (FindPile(id)) UpdateStrays();
 }
 
 void App::SetInterruptKey(bool on) {
@@ -1528,11 +1485,9 @@ void App::Expand(Pile& pile, bool makeActive) {
         SetTimer(main_, kTimerToFront, 250, nullptr);
         if (!pile.customName) pile.name = AutoName(pile);
         frame_ = std::make_unique<WorkFrame>(pile, *this);
-        // Opening a pile ends any interruption; what is out already isn't offered for bundling later.
+        // Opening a pile ends any interruption.
         interruptedPile_ = 0;
         away_.reset();
-        deskAtOpen_ = DeskWindows(true);
-        straySeen_.clear();
         if (uiHidden_) frame_->Hide();
         else if (organizer_) organizer_->Raise();  // the frame came up on top of it
     } else {
@@ -2322,7 +2277,6 @@ LRESULT App::HandleMain(UINT msg, WPARAM wp, LPARAM lp) {
                 for (HWND h : dead) OnMemberGone(h);
                 UpdateBackground();  // a window of theirs out again, sound started, an app exited
                 UpdateReclaim();  // ends the after-restart window when its time is up
-                UpdateStrays();
             } else if (wp == kTimerToFront) {
                 // A window shown by a late restore would land on top: wait (briefly) until they're in.
                 if (RestoresPending() && ++toFrontWaits_ < 20) {
