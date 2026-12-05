@@ -11,7 +11,6 @@
 #include "activity/activity_log.h"
 #include "app/relaunch.h"
 #include "app/app_icon.h"
-#include "app/arrival.h"
 #include "common/displays.h"
 #include "common/win_util.h"
 #include "groups/pile_store.h"
@@ -403,8 +402,8 @@ int App::Run() {
     if (!FlagExists(L"marks.off")) SetMarks(true);
     SetMemoRoundBullets(!FlagExists(L"bullets.dash"));
     if (!FlagExists(L"interrupt.off")) SetInterruptKey(true);
-    RegisterUrlProtocol();  // windowpiles:// for the unboxing page's hand-off
-    if (int y = TakePendingArrive(); y >= 0) PostMessageW(main_, WM_APP_ARRIVE, (WPARAM)y, 0);
+    // Earlier versions registered windowpiles:// for the unboxing page's hand-off; that is gone, so is the key.
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\windowpiles");
 
     drag_ = std::make_unique<DragWatcher>(*this);
     // Member windows closing or showing themselves. Out-of-context: no injection.
@@ -2239,15 +2238,6 @@ LRESULT App::HandleMain(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_APP_SHOW_GUIDE: ShowGuide(); return 0;
         case WM_APP_SHOW_STATS: ShowStats(); return 0;
-        case WM_APP_ARRIVE:  // the unboxing page: the rack touched the screen edge; the real tray comes out of it
-            if (uiHidden_) SetUiHidden(false);
-            if (!organizer_) SetOrganizer(true);
-            if (organizer_) {
-                RECT h = organizer_->HandleRect();
-                PlayArrivalPulse({organizer_->place().right ? h.right : h.left, (h.top + h.bottom) / 2});
-                organizer_->Present();
-            }
-            return 0;
         case WM_APP_MEMBER_GONE: OnMemberGone((HWND)wp); return 0;
         case WM_APP_MEMBER_SHOWN:
             OnMemberShown((HWND)wp);

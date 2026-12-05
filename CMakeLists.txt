@@ -22,7 +22,6 @@ add_executable(WindowPiles WIN32
     src/app/main.cpp
     src/app/app.cpp
     src/app/app_icon.cpp
-    src/app/arrival.cpp
     src/app/background.cpp
     src/app/relaunch.cpp
     src/common/win_util.cpp
