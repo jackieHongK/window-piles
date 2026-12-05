@@ -184,13 +184,13 @@ int wmain(int argc, wchar_t** argv) {
     PumpFor(600);
     Check(reopened && !IsWindowVisible(w[2]) && Cards().size() == 1, "4) 탭 클릭: A가 다시 펼쳐짐 (창 3 더미는 카드로)");
 
-    // 5) the tab's own interrupt button (window 4 out on the desk goes with A)
+    // 5) stepping away again (window 4 out on the desk goes with A); the tab has no button for it
     ShowWindow(w[3], SW_SHOWNA);
     PumpFor(400);
-    Check(ClickTab(L"WindowPiles.interrupt"), "5) 탭에 '잠깐 딴 일' 버튼");
+    Key();
     bool folded = PumpUntil([&] { return !IsWindowVisible(w[0]) && !IsWindowVisible(w[1]) && !IsWindowVisible(w[3]); }, 3000);
     PumpFor(600);
-    Check(folded && Cards().size() == 2, "5) 버튼: A가 창 4까지 품고 접혀 카드 둘");
+    Check(folded && Cards().size() == 2, "5) 키: A가 창 4까지 품고 접혀 카드 둘");
     Check(PumpUntil([] { return Tab() != nullptr; }, 2000), "5) 다시 '돌아가기' 탭");
     PostMessageW(FindWindowW(L"WindowPilesMain", nullptr), WM_ENDSESSION, TRUE, 0);
     WaitForSingleObject(app, 5000);

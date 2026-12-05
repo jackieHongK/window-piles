@@ -88,7 +88,6 @@ void WorkFrame::Destroy() {
             if (e) DestroyWindow(e);
         if (p.tab) {
             SetWindowLongPtrW(p.tab, GWLP_USERDATA, 0);
-            RemovePropW(p.tab, L"WindowPiles.interrupt");
             DestroyWindow(p.tab);
         }
     }
@@ -187,7 +186,6 @@ void WorkFrame::Update() {
 void WorkFrame::RenderTab(Part& p) {
     using namespace theme;
     auto S = [&](int v) { return Scale(v, p.dpi); };
-    p.interruptR = {};
     if (dropMode_) {
         // Bigger, explicit drop target: "drop the window here to add it to this pile".
         int open = 0;
@@ -220,64 +218,53 @@ void WorkFrame::RenderTab(Part& p) {
     }
     int open = 0;
     for (auto& m : pile_.members) open += !m.hidden;
-    // Away: "딴 일 중" and the way back. Open: name, count, the bundling offer, "잠깐 딴 일", "접기".
+    // Away: "딴 일 중" and the way back. Open: name, count, "접기". (Stepping away is the key or the tray menu.)
     std::wstring name = away_ ? L"딴 일 중" : pile_.name;
     // Kept short so the tab doesn't grow: the window count is a round badge, 접기 only its arrow.
     std::wstring status = away_ ? L"'" + pile_.name + L"' 접어 둠" : L"";
     std::wstring count = away_ ? L"" : std::to_wstring(open);
-    std::wstring interrupt = away_ ? L"" : L"잠깐 딴 일";
-    std::wstring fold = away_ ? L"돌아가기 ▾" : L"▴";
+    std::wstring fold = L"돌아가기";
     int nameW = std::min<int>(MeasureUiText(name, S(12), true).cx, S(200));
     int statusW = status.empty() ? 0 : std::min<int>(MeasureUiText(status, S(12), false).cx, S(200)) + S(10);
     int countW = count.empty() ? 0 : std::max<int>(S(18), MeasureUiText(count, S(11), true).cx + S(10)) + S(8);
-    int interruptW = interrupt.empty() ? 0 : MeasureUiText(interrupt, S(12), true).cx + S(18) + S(6);
-    int foldW = away_ ? MeasureUiText(fold, S(12), true).cx + S(18) : S(26);
-    int w = S(14) + S(8) + S(8) + nameW + S(8) + countW + statusW + S(4) + interruptW + foldW + S(6);
+    int foldW = away_ ? MeasureUiText(fold, S(12), true).cx + S(18) + S(16) : S(28);
+    int w = S(16) + nameW + S(8) + countW + statusW + S(4) + foldW + S(5);
     int h = S(kTabH), m = S(kTabMargin);
 
     Canvas c(w + 2 * m, h + m);
     int radius = S(10);
     RECT tab{m, -radius, m + w, h};  // extends above the screen: only the bottom corners are round
-    // The surface with a border; the pile's color only as the dot. The way back (away) is the screen's
-    // one accent button; the others are secondary.
+    // Filled with the pile's color, so the open pile is known at a glance; text and controls in the ink or
+    // white that reads on it. The arrow (접기) and the way back (away) sit on a faint chip of that ink.
+    COLORREF bg = pile_.color, fg = ContrastText(bg);
+    BYTE chip = hover_ ? 60 : 30;
     c.Shadow({tab.left, 0, tab.right, tab.bottom}, radius, S(10), S(2), Shade(hover_ ? 40 : 26), kShadow);
-    c.FillRoundRect(tab, radius, kBackground);
-    c.StrokeRoundRect(tab, radius, hot_ ? S(2) : 1, hot_ ? kPrimary : kBorder);
-    int x = tab.left + S(14);
-    c.FillRoundRect({x, h / 2 - S(4), x + S(8), h / 2 + S(4)}, S(4), away_ ? kMutedFg : pile_.color);
-    x += S(8) + S(8);
-    c.Text(name, {x, 0, x + nameW, h}, kForeground, S(12), true, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    c.FillRoundRect(tab, radius, bg);
+    if (hot_) c.StrokeRoundRect(tab, radius, S(2), fg, 220);
+    int x = tab.left + S(16);
+    c.Text(name, {x, 0, x + nameW, h}, fg, S(12), true, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     x += nameW + S(8);
     if (countW) {  // how many windows are out: a count pill
         int bw = countW - S(8), bh = S(18);
         RECT b{x, (h - bh) / 2, x + bw, (h + bh) / 2};
-        c.FillRoundRect(b, bh / 2, kActive);
-        c.Text(count, b, kSubtleFg, S(11), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        c.FillRoundRect(b, bh / 2, fg, 40);
+        c.Text(count, b, fg, S(11), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         x += countW;
     }
     if (statusW) {
-        c.Text(status, {x, 0, x + statusW - S(10), h}, kSubtleFg, S(12), false, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        c.Text(status, {x, 0, x + statusW - S(10), h}, fg, S(12), false, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         x += statusW;
     }
     x += S(4);
-    if (interruptW) {
-        p.interruptR = {x, S(5), x + interruptW - S(6), h - S(5)};
-        c.FillRoundRect(p.interruptR, S(kRadius), hover_ ? kMuted : kBackground);
-        c.StrokeRoundRect(p.interruptR, S(kRadius), 1, kBorderStrong);
-        c.Text(interrupt, p.interruptR, kForeground, S(12), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        x += interruptW;
-    }
-    RECT foldR{x, S(5), x + foldW, h - S(5)};
-    if (away_) {
-        c.FillRoundRect(foldR, S(kRadius), hover_ ? kPrimaryHover : kPrimary);
-        c.Text(fold, foldR, kPrimaryFg, S(12), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT foldR{x, S(4), x + foldW, h - S(4)};
+    c.FillRoundRect(foldR, S(kRadius), fg, chip);
+    if (away_) {  // "돌아가기" and a down chevron
+        RECT tr{foldR.left + S(9), foldR.top, foldR.right - S(9) - S(16), foldR.bottom};
+        c.Text(fold, tr, fg, S(12), true, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        c.Glyph(0xE70D, {foldR.right - S(9) - S(16), foldR.top, foldR.right - S(9), foldR.bottom}, fg, S(12));  // ChevronDown
     } else {
-        c.FillRoundRect(foldR, S(kRadius), hover_ ? kMuted : kBackground);
-        c.Text(fold, foldR, kSubtleFg, S(12), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        c.Glyph(0xE70E, foldR, fg, S(14));  // ChevronUp: 접기
     }
-    // Where the buttons are (client px, x | y << 16), for the end-to-end test.
-    auto at = [](const RECT& r) { return (HANDLE)(INT_PTR)(IsRectEmpty(&r) ? 0 : MAKELONG((r.left + r.right) / 2, (r.top + r.bottom) / 2)); };
-    SetPropW(p.tab, L"WindowPiles.interrupt", at(p.interruptR));
 
     const RECT& r = p.monitorRect;
     int tx = (r.left + r.right - w) / 2;
@@ -337,12 +324,8 @@ LRESULT CALLBACK WorkFrame::TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             DWORD now = GetTickCount();
             if (now - self->lastClickTick_ > GetDoubleClickTime()) {
                 self->lastClickTick_ = now;
-                POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-                const Part* part = nullptr;
-                for (auto& p : self->parts_)
-                    if (p.tab == h) part = &p;
                 // Each may destroy this frame: nothing may touch `self` afterwards.
-                if (self->away_ || (part && PtInRect(&part->interruptR, pt))) self->host_.OnInterruptClick();
+                if (self->away_) self->host_.OnInterruptClick();
                 else self->host_.OnPileClick(self->pile_);
             }
             return 0;

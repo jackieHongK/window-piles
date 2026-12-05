@@ -38,7 +38,6 @@ private:
         RECT tabRect{};  // screen px, the visible tab (no shadow margin)
         POINT tabPos{};
         UINT dpi = 96;
-        RECT interruptR{};  // tab client px; empty when not shown
     };
 
     static LRESULT CALLBACK TabProc(HWND, UINT, WPARAM, LPARAM);
