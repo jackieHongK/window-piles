@@ -181,8 +181,8 @@ void StatsWindow::Layout() {
     for (int i = 0; i < 7; ++i) weekCols_.push_back({pad + i * colW, y, pad + (i + 1) * colW, y + S(kWeekH)});
     y += S(kWeekH) + S(36);
 
-    int bw = MeasureUiText(L"닫기", S(14), true).cx + S(40);
-    buttonRect_ = {w - pad - bw, y, w - pad, y + S(38)};
+    int bw = MeasureUiText(L"닫기", S(theme::kTextMd), true).cx + S(24);
+    buttonRect_ = {w - pad - bw, y, w - pad, y + S(theme::kControlH)};
     std::wstring toggle = activity::Enabled() ? L"기록 끄기" : L"기록 켜기";
     int tw = MeasureUiText(toggle, S(13), false).cx + S(20);
     toggleRect_ = {pad - S(10), y, pad - S(10) + tw, y + S(38)};
@@ -352,8 +352,10 @@ void StatsWindow::Paint(HDC dc) {
     c.Text(activity::Enabled() ? L"기록 끄기" : L"기록 켜기", toggleRect_, kSubtleFg, S(13), false, DT_CENTER | one);
     if (hot_ == Hot::Folder) c.FillRoundRect(folderRect_, S(kRadiusSm), kMuted);
     c.Text(L"기록 폴더 열기", folderRect_, kSubtleFg, S(13), false, DT_CENTER | one);
-    c.FillRoundRect(buttonRect_, S(kRadius), hot_ == Hot::Button ? kPrimaryHover : kPrimary);
-    c.Text(L"닫기", buttonRect_, kPrimaryFg, S(14), true, DT_CENTER | one);
+    // Closing is not the window's main action: a secondary (bordered) button, as in 설정 · 사용법.
+    c.FillRoundRect(buttonRect_, S(kRadius), hot_ == Hot::Button ? kMuted : kBackground);
+    c.StrokeRoundRect(buttonRect_, S(kRadius), 1, kBorderStrong);
+    c.Text(L"닫기", buttonRect_, kForeground, S(kTextMd), true, DT_CENTER | one);
     c.Blit(dc);
 }
 

@@ -321,8 +321,10 @@ void GuideWindow::Paint(HDC dc) {
         c.Text(kTip, tipTextRect_, kSubtleFg, S(13), false, DT_LEFT | DT_TOP | DT_WORDBREAK);
     }
 
-    c.FillRoundRect(buttonRect_, S(kRadius), hover_ == kHitButton ? kPrimaryHover : kPrimary);
-    c.Text(tab_ == Tab::Usage ? L"알겠어요" : L"닫기", buttonRect_, kPrimaryFg, S(13), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    // Closing is not this window's main action: a secondary (bordered) button, not the accent.
+    c.FillRoundRect(buttonRect_, S(kRadius), hover_ == kHitButton ? kMuted : kBackground);
+    c.StrokeRoundRect(buttonRect_, S(kRadius), 1, kBorderStrong);
+    c.Text(tab_ == Tab::Usage ? L"알겠어요" : L"닫기", buttonRect_, kForeground, S(13), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     c.Blit(dc);
 }
 
