@@ -1,4 +1,5 @@
-# Builds Release and packs build\dist\WindowPiles-<Version>-win-x64.zip (WindowPiles.exe + release readme)
+# Builds Release and packs build\dist\WindowPiles-<Version>-win-x64.zip (WindowPiles.exe, its browser host
+# and extension, release readme)
 # Usage (from the repo root):
 #   powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Version 0.1.1 [-SkipBuild]
 # Publish (separately, after checking the zip):
@@ -14,6 +15,10 @@ $zip = "$root\build\dist\$name.zip"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item "$root\build\bin\Release\WindowPiles.exe" $stage
+# The browser extension's native messaging host (next to the app, which registers it) and the extension itself
+# (loaded unpacked in chrome://extensions until it is in the Chrome Web Store).
+Copy-Item "$root\build\bin\Release\WindowPilesHost.exe" $stage
+Copy-Item -Recurse "$root\extension" (Join-Path $stage "extension")
 # The exe embeds Pretendard; the OFL asks for its license to go along.
 Copy-Item "$root\assets\fonts\OFL.txt" (Join-Path $stage "Pretendard-OFL.txt")
 

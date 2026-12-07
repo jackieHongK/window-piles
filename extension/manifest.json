@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Sideck for Chrome",
+  "short_name": "Sideck",
+  "version": "0.1.0",
+  "description": "Keeps the windows you folded into Sideck piles quiet: links from other apps open in a new window, folded tabs sleep, and each window's tabs are remembered.",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvDsbusrQWmHCm9KBGBL1LHN5pwmdebXs6rsBikoCb2Jk8gAfyrE0BOUFqLOReYPisbwj7wENUOUR8drZ/5uxPrj0NgO/DLHVsDn0hmqx/pxyCl/L3OavPMpZrZTrafyS7agWYi0ILFrmO/QtvdHFxMeyX1q/kRxCbbTOUc8JV8wDPtzFMGRahxDHADXcJHjcylBjfHpuqSRZhtT2HSg+hIH049v2Ax8cOpFHJjLdtrObYwAI6P/Gq8vJ50fSutKZZjpgtZ6F9iX6E1uM6y2I04ZWUnJnKnqFwfH4E16qwQmwqmLRZI3Q+DUJXX5ffN1Rv3fOW5k+uYkCiXELVrI5ywIDAQAB",
+  "permissions": ["tabs", "nativeMessaging", "alarms"],
+  "background": {
+    "service_worker": "background.js"
+  }
+}

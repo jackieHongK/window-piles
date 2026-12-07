@@ -59,6 +59,13 @@ add_executable(WindowPiles WIN32
 target_include_directories(WindowPiles PRIVATE src)
 target_link_libraries(WindowPiles PRIVATE user32 gdi32 dwmapi shell32 shlwapi shcore advapi32 comdlg32 wtsapi32 kernel32 d3d11 dxgi windowsapp ole32 oleaut32 version windowscodecs)
 
+# The browser extension's native messaging host (app/browser_protocol.h): a console program, as Chrome expects
+# (it starts hosts hidden, with their stdin/stdout as the channel). Ships next to WindowPiles.exe.
+add_executable(WindowPilesHost src/host/browser_host.cpp)
+target_include_directories(WindowPilesHost PRIVATE src)
+target_link_libraries(WindowPilesHost PRIVATE user32 kernel32)
+add_dependencies(WindowPiles WindowPilesHost)
+
 # The exe's icon (Explorer, shortcuts, pinned items) is generated at build time from the same drawing
 # code the app uses at runtime (DrawMark), so there is no binary .ico in the repo to keep in sync.
 add_executable(make_icon tests/tools/make_icon.cpp src/app/app_icon.cpp src/common/canvas.cpp)

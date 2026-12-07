@@ -11,6 +11,7 @@
 #include <windows.h>
 
 #include <string>
+#include <vector>
 
 namespace wp {
 
@@ -42,6 +43,9 @@ bool RestoreBrowserSession(const std::wstring& exePath, const LaunchInfo& info);
 // What the profile does when the browser starts ("On startup" in its settings), read from its Preferences.
 enum class BrowserStartup { Unknown, Restores, Other };
 BrowserStartup BrowserStartupSetting(const std::wstring& exePath, const LaunchInfo& info);
+// A new window of that profile with these tabs (the addresses the Sideck extension remembered for a window).
+// False when none of them can be passed (not web pages) or it couldn't start.
+bool LaunchBrowserTabs(const std::wstring& exePath, const LaunchInfo& info, const std::vector<std::wstring>& urls);
 // Opens that profile's "On startup" settings page.
 bool OpenBrowserStartupSettings(const std::wstring& exePath, const LaunchInfo& info);
 

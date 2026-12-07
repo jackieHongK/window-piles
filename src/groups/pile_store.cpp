@@ -14,10 +14,24 @@ constexpr int kSchema = 1;
 std::string Num(uint64_t v) { return std::to_string(v); }
 std::string Num(long long v) { return std::to_string(v); }
 
+std::string WriteTabs(const std::vector<std::wstring>& tabs) {
+    if (tabs.empty()) return {};
+    std::string s = ",\"tabs\":[";
+    for (size_t k = 0; k < tabs.size(); ++k) s += (k ? "," : "") + json::Quote(tabs[k]);
+    return s + "]";
+}
+
+std::vector<std::wstring> ReadTabs(const json::Value& v) {
+    std::vector<std::wstring> tabs;
+    if (auto* x = v.Get("tabs"))  // absent before v0.6 and for windows that aren't a browser's
+        for (const auto& t : x->arr) tabs.push_back(t.WStr());
+    return tabs;
+}
+
 std::string WriteMissing(const MissingWindow& m) {
     return "{\"exe\":" + json::Quote(m.exePath) + ",\"app\":" + json::Quote(m.appName) +
            ",\"title\":" + json::Quote(m.title) + ",\"launch\":" + json::Quote(m.launch) +
-           ",\"aumid\":" + json::Quote(m.aumid) + "}";
+           ",\"aumid\":" + json::Quote(m.aumid) + WriteTabs(m.tabs) + "}";
 }
 
 MissingWindow ReadMissing(const json::Value& v) {
@@ -27,6 +41,7 @@ MissingWindow ReadMissing(const json::Value& v) {
     if (auto* x = v.Get("title")) m.title = x->WStr();
     if (auto* x = v.Get("launch")) m.launch = x->WStr();  // absent before v0.3.1
     if (auto* x = v.Get("aumid")) m.aumid = x->WStr();
+    m.tabs = ReadTabs(v);
     return m;
 }
 
@@ -85,7 +100,7 @@ bool SavePileState(const std::vector<SavedPile>& piles, bool background) {
                  Num(m.createTime) + "\",\"class\":" + json::Quote(m.className) + ",\"exe\":" + json::Quote(m.exePath) +
                  ",\"title\":" + json::Quote(m.title) + ",\"hidden\":" + (m.hidden ? "true" : "false") +
                  ",\"z\":" + Num(m.stamp) + ",\"launch\":" + json::Quote(m.launch) + ",\"aumid\":" + json::Quote(m.aumid) +
-                 ",\"showCmd\":" + Num((uint64_t)m.wp.showCmd) + ",\"flags\":" + Num((uint64_t)m.wp.flags) +
+                 WriteTabs(m.tabs) + ",\"showCmd\":" + Num((uint64_t)m.wp.showCmd) + ",\"flags\":" + Num((uint64_t)m.wp.flags) +
                  ",\"normal\":[" + Num((long long)r.left) + "," + Num((long long)r.top) + "," + Num((long long)r.right) +
                  "," + Num((long long)r.bottom) + "],\"maxPos\":[" + Num((long long)m.wp.ptMaxPosition.x) + "," +
                  Num((long long)m.wp.ptMaxPosition.y) + "]}";
@@ -165,6 +180,7 @@ bool LoadPileState(std::vector<SavedPile>& piles) {
                 if (auto* x = mv.Get("z")) m.stamp = x->U64();  // absent in files from v0.2.0 and earlier
                 if (auto* x = mv.Get("launch")) m.launch = x->WStr();  // absent before v0.3.1
                 if (auto* x = mv.Get("aumid")) m.aumid = x->WStr();
+                m.tabs = ReadTabs(mv);
                 if (auto* x = mv.Get("showCmd")) m.wp.showCmd = (UINT)x->U64();
                 if (auto* x = mv.Get("flags")) m.wp.flags = (UINT)x->U64();
                 if (auto* x = mv.Get("normal"); x && x->arr.size() == 4)

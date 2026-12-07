@@ -9,9 +9,11 @@
 #include <map>
 
 #include "activity/activity_log.h"
+#include "app/browser_protocol.h"
 #include "app/relaunch.h"
 #include "app/app_icon.h"
 #include "common/displays.h"
+#include "common/json.h"
 #include "common/win_util.h"
 #include "groups/pile_store.h"
 #include "recovery/journal.h"
@@ -55,6 +57,7 @@ constexpr UINT WM_APP_FULLSCREEN = WM_APP + 21;  // the foreground window change
 constexpr UINT_PTR kTimerFullscreen = 13;        // ... looked at a moment later, once per burst
 constexpr UINT_PTR kTimerCloseAll = 14;          // 창 모두 닫기: the windows are out, ask them to close
 constexpr UINT_PTR kTimerCloseCheck = 15;        // ... and later, which are still open
+constexpr UINT_PTR kTimerBrowserTab = 16;        // a link's tab, looked at again once its window is known
 constexpr UINT WM_APP_CAPTURED = WM_APP + 22;    // a fold's previews are in (SnapshotEngine::CaptureAsync)
 // How long after start-up windows reopened by their apps are put back into their piles.
 constexpr double kReclaimWindowMs = 15 * 60 * 1000;
@@ -355,6 +358,8 @@ int App::Run() {
             s.shown = !uiHidden_;
             s.marks = marks_ != nullptr;
             s.rest = restApps_;
+            s.browserSleep = browserSleep_;
+            s.browserLinks = (int)links_.size();
             s.interrupt = !FlagExists(L"interrupt.off");
             s.theme = FlagExists(L"theme.dark") ? 2 : FlagExists(L"theme.light") ? 1 : 0;
             s.organizer = organizer_ != nullptr;
@@ -380,6 +385,10 @@ int App::Run() {
                 restApps_ = s.rest;
                 SetFlag(L"rest.off", !s.rest);
                 UpdateBackground();
+            }
+            if (s.browserSleep != browserSleep_) {
+                browserSleep_ = s.browserSleep;
+                SetFlag(L"browser.nosleep", !s.browserSleep);
             }
             if (s.interrupt != !FlagExists(L"interrupt.off")) {
                 SetFlag(L"interrupt.off", !s.interrupt);
@@ -414,6 +423,9 @@ int App::Run() {
                 organizer_->SetSlide(s.slide);
             }
         });
+
+    browserSleep_ = !FlagExists(L"browser.nosleep");
+    RegisterBrowserHost();
 
     // Start with Windows unless the user turned it off; refresh the path (the exe may have moved
     // with an update).
@@ -498,6 +510,7 @@ int App::RestoreSavedPiles() {
             if (!ValidateIdentity(e).empty()) {
                 // The window is gone (app closed, or the PC restarted): remember it in the list.
                 p->missing.push_back({sm.exePath, FriendlyAppName(FileName(sm.exePath)), sm.title, sm.launch, sm.aumid});
+                p->missing.back().tabs = sm.tabs;
                 continue;
             }
             Member m;
@@ -508,6 +521,7 @@ int App::RestoreSavedPiles() {
             m.exePath = sm.exePath;
             m.launch = sm.launch;
             m.aumid = sm.aumid;
+            m.tabs = sm.tabs;
             m.title = WindowTitle(m.hwnd);
             m.placement = sm.wp;
             m.placement.length = sizeof(WINDOWPLACEMENT);
@@ -599,6 +613,7 @@ void App::PersistNow(bool background) {
             sm.exePath = m.exePath;
             sm.launch = m.launch;
             sm.aumid = m.aumid;
+            sm.tabs = m.tabs;
             sm.title = IsWindow(m.hwnd) ? WindowTitle(m.hwnd) : m.title;
             sm.wp = m.placement;
             sm.hidden = m.hidden;
@@ -612,6 +627,7 @@ void App::PersistNow(bool background) {
 
 void App::AddMissing(Pile& pile, const Member& m) {
     pile.missing.push_back({m.exePath, FriendlyAppName(FileName(m.exePath)), m.title, m.launch, m.aumid});
+    pile.missing.back().tabs = m.tabs;
     TrimMissing(pile);
 }
 
@@ -868,6 +884,16 @@ void App::RelaunchMissing(Pile& pile) {
 void App::LaunchIntoPile(Pile& pile, const MissingWindow& w) {
     // Starts that window again the way it was remembered (its document, folder, browser profile; a Store
     // app by its id). Its next window joins this pile and takes the entry off the list (TryReclaim).
+    // A browser window whose tabs the extension remembered: a new window with those tabs, unless the browser isn't
+    // running and will restore its last session when it starts (that brings back every window, history and all).
+    if (!w.tabs.empty() && IsChromiumBrowser(w.exePath)) {
+        LaunchInfo info{w.launch, w.aumid};
+        bool sessionWill = !BrowserRunning(w.exePath) && BrowserStartupSetting(w.exePath, info) != BrowserStartup::Other;
+        if (!sessionWill && LaunchBrowserTabs(w.exePath, info, w.tabs)) {
+            JoinNextWindow(pile, w.exePath);
+            return;
+        }
+    }
     if (RestoreBrowserWindows(w)) return;
     if (!LaunchWindow(w.exePath, {w.launch, w.aumid})) {
         Notify(L"앱을 열지 못했어요", w.appName + L"을(를) 다시 시작할 수 없었어요. 직접 열어서 더미에 넣어 주세요.");
@@ -1447,6 +1473,7 @@ void App::HideMembers(Pile& pile, const std::vector<HWND>& hwnds, bool readPlace
         }
         // 2) journal before hiding (spec §4.4 step 4 → 6)
         SaveJournalNow();
+        SleepBrowserTabs(visible);  // browser windows: their other tabs let go of their memory
         if (async) {
             uint64_t token = ++foldSeq_;
             for (HWND h : visible) pendingHide_[h] = token;
@@ -2037,6 +2064,18 @@ void App::OnMemberShown(HWND hwnd) {
     if (!m->hidden || !IsWindowVisible(hwnd) || pendingHide_.count(hwnd)) return;  // (still on screen until its preview is in)
     m->hidden = false;  // the app brought itself back (e.g. a messenger): respect that
     m->attention = false;
+    double now = NowMs();
+    for (auto it = shownByApp_.begin(); it != shownByApp_.end();)
+        it = now - it->second > 10000 ? shownByApp_.erase(it) : std::next(it);
+    shownByApp_[hwnd] = now;
+    // A browser showed it for a link from another app, and the link's tab is already in a window of its own:
+    // this one goes back into its pile.
+    if (auto r = rehide_.find(hwnd); r != rehide_.end() && now - r->second.at < 5000 && r->second.detached && p->folded &&
+                                     !p->active) {
+        rehide_.erase(r);
+        HideMembers(*p, {hwnd}, false, false);
+        return;
+    }
     Refresh(*p);
     SaveJournal();
 }
@@ -2629,6 +2668,14 @@ LRESULT App::HandleMain(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_APP_FULLSCREEN: SetTimer(main_, kTimerFullscreen, 150, nullptr); return 0;
         case WM_APP_CAPTURED: FinishHide((SnapshotEngine::Done*)lp); return 0;
+        case WM_COPYDATA: {  // the browser extension, through WindowPilesHost.exe (app/browser_protocol.h)
+            auto* cds = (const COPYDATASTRUCT*)lp;
+            if (!cds || (cds->dwData & browser::kTagMask) != browser::kTag) return FALSE;
+            std::string data(cds->lpData ? (const char*)cds->lpData : "", cds->lpData ? cds->cbData : 0);
+            ReplyMessage(TRUE);  // the host goes on; we may answer it (a message of our own) right away
+            OnBrowserData((HWND)wp, cds->dwData, data);
+            return TRUE;
+        }
         case WM_HOTKEY:
             if (wp == kHotkeyInterrupt) Interrupt();
             return 0;
@@ -2677,6 +2724,13 @@ LRESULT App::HandleMain(UINT msg, WPARAM wp, LPARAM lp) {
                 CheckFullscreen();
             } else if (wp == kTimerCloseAll) PostCloses();
             else if (wp == kTimerCloseCheck) CheckClosed();
+            else if (wp == kTimerBrowserTab) {
+                KillTimer(main_, kTimerBrowserTab);
+                std::vector<PendingTab> tabs;
+                tabs.swap(pendingTabs_);
+                for (const PendingTab& t : tabs)
+                    if (auto it = links_.find(t.host); it != links_.end()) OnBrowserTab(t.host, it->second, t.win, t.tab, false);
+            }
             else if (wp == kTimerAdopt) AdoptLaunched();
             else if (wp == kTimerHiddenFront) {
                 KillTimer(main_, kTimerHiddenFront);
@@ -2734,6 +2788,260 @@ LRESULT App::HandleMain(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
     }
     return DefWindowProcW(main_, msg, wp, lp);
+}
+
+// ---- Browser link (app/browser_protocol.h, extension/) ----
+
+void App::RegisterBrowserHost() {
+    // A Chromium browser finds a native messaging host through a registry key that names the host's manifest.
+    // Written at every start (the app may have moved with an update), for the browsers this user has.
+    if (UsingTestDataDir()) return;
+    wchar_t self[MAX_PATH];
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    std::wstring host = self;
+    host = host.substr(0, host.find_last_of(L'\\') + 1) + browser::kHostExe;
+    if (GetFileAttributesW(host.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        Log("browser: no host next to the app; the browser extension can't link");
+        return;
+    }
+    std::wstring manifest = AppDataDir() + L"\\browser-host.json";
+    std::string text = "{\"name\":" + json::Quote(browser::kHostName) +
+                       ",\"description\":\"Sideck\",\"path\":" + json::Quote(host) +
+                       ",\"type\":\"stdio\",\"allowed_origins\":[" +
+                       json::Quote(L"chrome-extension://" + std::wstring(browser::kExtensionId) + L"/") + "]}";
+    if (!WriteFileReplacing(manifest, text, false)) return;
+    static const wchar_t* const kBrowsers[] = {
+        L"Software\\Google\\Chrome", L"Software\\Microsoft\\Edge", L"Software\\BraveSoftware\\Brave-Browser",
+        L"Software\\Naver\\Naver Whale", L"Software\\Chromium"};
+    for (const wchar_t* root : kBrowsers) {
+        HKEY k = nullptr;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, root, 0, KEY_READ, &k) != ERROR_SUCCESS) continue;  // not installed
+        RegCloseKey(k);
+        std::wstring key = std::wstring(root) + L"\\NativeMessagingHosts\\" + browser::kHostName;
+        wchar_t now[1024] = {};
+        DWORD size = sizeof(now);
+        if (RegGetValueW(HKEY_CURRENT_USER, key.c_str(), nullptr, RRF_RT_REG_SZ, nullptr, now, &size) == ERROR_SUCCESS &&
+            manifest == now)
+            continue;
+        RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), nullptr, REG_SZ, manifest.c_str(),
+                        (DWORD)((manifest.size() + 1) * sizeof(wchar_t)));
+    }
+}
+
+void App::OnBrowserData(HWND host, ULONG_PTR kind, const std::string& data) {
+    if (kind == browser::kHello) {
+        BrowserLink& link = links_[host];
+        link.exe = Lower(Widen(data));
+        Log("browser: linked (%s, %zu profiles)", Utf8(FileName(link.exe)).c_str(), links_.size());
+        return;
+    }
+    if (kind == browser::kBye) {
+        DropBrowserLink(host);
+        return;
+    }
+    auto it = links_.find(host);
+    if (kind != browser::kMessage || it == links_.end()) return;  // no hello yet: the host says it again shortly
+    json::Value v;
+    if (!json::Parse(data, v) || v.type != json::Value::Type::Object) return;
+    OnBrowserMessage(host, it->second, v);
+}
+
+void App::OnBrowserMessage(HWND host, BrowserLink& link, const json::Value& msg) {
+    const json::Value* t = msg.Get("t");
+    std::string type = t ? t->str : std::string();
+    auto num = [&](const char* key) {
+        const json::Value* x = msg.Get(key);
+        return x && x->type == json::Value::Type::Number ? (int)x->Int(-1) : -1;
+    };
+    if (type == "windows") {
+        link.windows.clear();
+        if (const json::Value* list = msg.Get("list"))
+            for (const json::Value& w : list->arr) {
+                BrowserWin bw;
+                if (auto* x = w.Get("id")) bw.id = (int)x->Int();
+                if (auto* x = w.Get("title")) bw.title = x->WStr();
+                if (auto* x = w.Get("tabs"))
+                    for (const json::Value& u : x->arr) bw.tabs.push_back(u.WStr());
+                link.windows.push_back(std::move(bw));
+            }
+        for (auto it = browserWins_.begin(); it != browserWins_.end();) {  // closed meanwhile
+            bool gone = it->second.host == host &&
+                        std::none_of(link.windows.begin(), link.windows.end(),
+                                     [&](const BrowserWin& w) { return w.id == it->second.win; });
+            it = gone || !IsWindow(it->first) ? browserWins_.erase(it) : std::next(it);
+        }
+        PairByTitle(host, link);
+        TakeBrowserTabs(host, link);
+    } else if (type == "focus") {
+        // The extension's window in front is the browser window Windows has in front.
+        HWND fg = GetForegroundWindow();
+        if (fg) fg = GetAncestor(fg, GA_ROOT);
+        if (fg && IsWindowOfBrowser(fg, link.exe)) {
+            PairBrowserWindow(fg, host, num("win"));
+            TakeBrowserTabs(host, link);
+        }
+    } else if (type == "tab") {
+        OnBrowserTab(host, link, num("win"), num("tab"));
+    } else if (type == "detached") {
+        OnBrowserDetached(host, num("from"), num("win") >= 0);
+    } else if (type == "hello") {
+        const json::Value* v = msg.Get("v");
+        Log("browser: extension %s", v ? v->str.c_str() : "?");
+    }
+}
+
+void App::SendToBrowser(HWND host, const std::string& msg) {
+    if (!IsWindow(host)) {
+        DropBrowserLink(host);
+        return;
+    }
+    COPYDATASTRUCT cds{browser::kMessage, (DWORD)msg.size(), (void*)msg.data()};
+    DWORD_PTR result = 0;
+    if (!SendMessageTimeoutW(host, WM_COPYDATA, (WPARAM)main_, (LPARAM)&cds, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 1000,
+                             &result))
+        Log("browser: the host didn't take a message (%lu)", GetLastError());
+}
+
+void App::DropBrowserLink(HWND host) {
+    links_.erase(host);
+    for (auto it = browserWins_.begin(); it != browserWins_.end();)
+        it = it->second.host == host ? browserWins_.erase(it) : std::next(it);
+    pendingTabs_.erase(std::remove_if(pendingTabs_.begin(), pendingTabs_.end(),
+                                      [&](const PendingTab& t) { return t.host == host; }),
+                       pendingTabs_.end());
+}
+
+bool App::IsWindowOfBrowser(HWND hwnd, const std::wstring& exe) {
+    if (WindowClass(hwnd).rfind(L"Chrome_WidgetWin_", 0) != 0) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    std::wstring path = Lower(ProcessExePath(pid));
+    return exe.empty() ? IsChromiumBrowser(path) : path == exe;
+}
+
+void App::PairBrowserWindow(HWND hwnd, HWND host, int win) {
+    if (!hwnd || win < 0) return;
+    auto cur = browserWins_.find(hwnd);
+    if (cur != browserWins_.end() && cur->second.host == host && cur->second.win == win) return;
+    for (auto it = browserWins_.begin(); it != browserWins_.end();)
+        it = it->second.host == host && it->second.win == win ? browserWins_.erase(it) : std::next(it);
+    browserWins_[hwnd] = {host, win};
+    // Already folded (Sideck just started, or the browser linked later): its tabs can sleep now.
+    if (Pile* p = PileOf(hwnd))
+        if (Member* m = p->Find(hwnd); m && m->hidden && !pendingHide_.count(hwnd)) SleepBrowserTabs({hwnd});
+}
+
+void App::PairByTitle(HWND host, BrowserLink& link) {
+    // Only a pile's windows matter, and only a title that one window of the browser has (two "새 탭": neither).
+    for (const BrowserWin& w : link.windows) {
+        if (w.title.empty() || std::any_of(browserWins_.begin(), browserWins_.end(), [&](const auto& e) {
+                return e.second.host == host && e.second.win == w.id;
+            }))
+            continue;
+        int same = 0;
+        for (const auto& [h, other] : links_)
+            if (other.exe == link.exe)
+                for (const BrowserWin& o : other.windows) same += o.title == w.title;
+        if (same != 1) continue;
+        HWND found = nullptr;
+        int n = 0;
+        for (auto& p : piles_)
+            for (Member& m : p->members) {
+                if (browserWins_.count(m.hwnd)) continue;
+                std::wstring exe = Lower(m.exePath);
+                if (link.exe.empty() ? !IsChromiumBrowser(exe) : exe != link.exe) continue;
+                std::wstring title = WindowTitle(m.hwnd);  // "<tab> - Google Chrome", also while put away
+                if (title.compare(0, w.title.size(), w.title) == 0 &&
+                    (title.size() == w.title.size() || title[w.title.size()] == L' ')) {
+                    found = m.hwnd;
+                    ++n;
+                }
+            }
+        if (n == 1) PairBrowserWindow(found, host, w.id);
+    }
+}
+
+void App::TakeBrowserTabs(HWND host, const BrowserLink& link) {
+    bool changed = false;
+    for (const auto& [hwnd, ref] : browserWins_) {
+        if (ref.host != host) continue;
+        auto w = std::find_if(link.windows.begin(), link.windows.end(), [&](const BrowserWin& b) { return b.id == ref.win; });
+        Pile* p = w == link.windows.end() ? nullptr : PileOf(hwnd);
+        Member* m = p ? p->Find(hwnd) : nullptr;
+        if (m && m->tabs != w->tabs) {
+            m->tabs = w->tabs;
+            changed = true;
+        }
+    }
+    if (changed) PersistSoon();
+}
+
+void App::OnBrowserTab(HWND host, BrowserLink& link, int win, int tab, bool retry) {
+    if (win < 0 || tab < 0) return;
+    double now = NowMs();
+    for (auto it = rehide_.begin(); it != rehide_.end();)  // answers that never came
+        it = now - it->second.at > 10000 ? rehide_.erase(it) : std::next(it);
+    // Folded: put away, or put on screen by the browser itself a moment ago (for this very tab, it seems).
+    auto folded = [&](HWND h) {
+        Pile* p = PileOf(h);
+        Member* m = p && p->folded && !p->active && IsWindow(h) ? p->Find(h) : nullptr;
+        if (!m) return false;
+        auto shown = shownByApp_.find(h);
+        return m->hidden || (shown != shownByApp_.end() && now - shown->second < 2000);
+    };
+    HWND hwnd = nullptr;
+    for (const auto& [h, ref] : browserWins_)
+        if (ref.host == host && ref.win == win) hwnd = h;
+    if (!hwnd) {
+        // Not paired yet: the one folded window of this browser that it has just put on screen.
+        HWND only = nullptr;
+        int n = 0;
+        for (const auto& [h, at] : shownByApp_)
+            if (now - at < 2000 && IsWindowOfBrowser(h, link.exe) && folded(h)) only = h, ++n;
+        if (n != 1) {
+            if (retry && !n) {
+                pendingTabs_.push_back({host, win, tab});
+                SetTimer(main_, kTimerBrowserTab, 400, nullptr);
+            }
+            return;
+        }
+        hwnd = only;
+        PairBrowserWindow(hwnd, host, win);
+    }
+    if (!folded(hwnd)) return;
+    Log("browser: a link landed in a folded window of pile %d; it goes to a new window", PileOf(hwnd)->id);
+    rehide_[hwnd] = {now, false};
+    SendToBrowser(host, "{\"t\":\"detach\",\"tab\":" + std::to_string(tab) + ",\"from\":" + std::to_string(win) + "}");
+}
+
+void App::OnBrowserDetached(HWND host, int from, bool ok) {
+    HWND hwnd = nullptr;
+    for (const auto& [h, ref] : browserWins_)
+        if (ref.host == host && ref.win == from) hwnd = h;
+    auto r = hwnd ? rehide_.find(hwnd) : rehide_.end();
+    if (r == rehide_.end()) return;
+    Pile* p = PileOf(hwnd);
+    Member* m = p && p->folded && !p->active ? p->Find(hwnd) : nullptr;
+    if (!ok || !m) {  // it stays out, as without the extension
+        rehide_.erase(r);
+        return;
+    }
+    r->second.detached = true;
+    if (!m->hidden && IsWindowVisible(hwnd)) {
+        rehide_.erase(r);
+        HideMembers(*p, {hwnd}, false, false);
+    }
+    // Still put away: Windows hasn't shown it yet; if it does, OnMemberShown puts it back.
+}
+
+void App::SleepBrowserTabs(const std::vector<HWND>& windows) {
+    if (!browserSleep_) return;
+    for (HWND h : windows) {
+        auto it = browserWins_.find(h);
+        if (it == browserWins_.end()) continue;
+        BrowserRef ref = it->second;
+        SendToBrowser(ref.host, "{\"t\":\"discard\",\"win\":" + std::to_string(ref.win) + "}");
+    }
 }
 
 }  // namespace wp

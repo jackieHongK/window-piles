@@ -19,6 +19,7 @@ struct SavedMember {
     bool hidden = false;
     uint64_t stamp = 0;  // stacking order when put away (Member::stamp)
     std::wstring launch, aumid;  // how to bring the window back (Member::launch / aumid)
+    std::vector<std::wstring> tabs;  // Member::tabs
 };
 
 struct SavedPile {

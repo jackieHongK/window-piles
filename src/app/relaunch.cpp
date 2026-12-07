@@ -430,4 +430,29 @@ bool LaunchWindow(const std::wstring& exePath, const LaunchInfo& info) {
     return Run(program, args);
 }
 
+bool LaunchBrowserTabs(const std::wstring& exePath, const LaunchInfo& info, const std::vector<std::wstring>& urls) {
+    if (!IsChromium(exePath)) return false;
+    std::wstring program, args = info.command.empty() ? std::wstring() : ArgsOf(info.command, &program);
+    if (program.empty()) program = exePath;
+    std::wstring la = Lower(args);
+    if (la.find(L"--app") != std::wstring::npos) return false;  // an installed web app: its own window, no tabs
+    if (la.find(L"--new-window") == std::wstring::npos) args = args.empty() ? L"--new-window" : args + L" --new-window";
+    // Web pages and files only, each quoted; the whole line stays well under Windows' 32K limit.
+    size_t room = 30000 - std::min<size_t>(30000, program.size() + args.size());
+    int n = 0;
+    for (const std::wstring& u : urls) {
+        std::wstring lu = Lower(u);
+        bool web = lu.rfind(L"http://", 0) == 0 || lu.rfind(L"https://", 0) == 0 || lu.rfind(L"file:", 0) == 0;
+        if (!web || u.find_first_of(L"\"\r\n") != std::wstring::npos) continue;
+        std::wstring q = L" " + Quoted(u);
+        if (q.size() > room) break;
+        args += q;
+        room -= q.size();
+        ++n;
+    }
+    if (!n) return false;
+    Log("relaunch: %s with %d tabs", Utf8(FileNameOf(program)).c_str(), n);  // no addresses in the log
+    return Run(program, args);
+}
+
 }  // namespace wp

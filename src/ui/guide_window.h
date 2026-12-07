@@ -19,6 +19,8 @@ struct AppSettings {
     bool marks = true;       // a tab in the pile's color on each window of an open pile
     bool rest = true;        // apps whose every window is in a pile step back (app/background.h)
     bool interrupt = true;   // the 끼어들기 key (Win+Alt+Space) puts what is on the desk away
+    bool browserSleep = true;  // folded browser windows' other tabs are discarded (needs the browser extension)
+    int browserLinks = 0;      // browser profiles linked through the extension now (read only)
     int theme = 0;           // 0 as Windows (app mode), 1 light, 2 dark
     bool organizer = true;   // the edge organizer is on
     bool right = true;       // ... on the right edge

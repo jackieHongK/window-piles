@@ -26,6 +26,9 @@ struct Member {
     // How to bring this very window back if its app goes away (app/relaunch.h): its command line (with the
     // document, folder or browser profile) and, for Store apps, their app id. Refreshed when put away.
     std::wstring launch, aumid;
+    // A browser window's tab addresses, as the Sideck extension last reported them (app/browser_protocol.h):
+    // reopened as they were if the window is gone (a reboot), whatever the browser's own startup setting.
+    std::vector<std::wstring> tabs;
     WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT)};  // where to bring it back
     RECT lastRect{};  // screen rect when last visible (for the gather animation)
     bool hidden = false;
@@ -48,6 +51,7 @@ struct MissingWindow {
     std::wstring title;
     std::wstring launch, aumid;  // as remembered from the window (Member::launch / aumid)
     bool launched = false;  // reopened from the card this session (not saved): don't launch it again
+    std::vector<std::wstring> tabs;  // a browser window's tab addresses (Member::tabs)
 };
 
 struct Pile {

@@ -25,6 +25,10 @@
 
 namespace wp {
 
+namespace json {
+struct Value;
+}
+
 // Posted to the running instance's main window by a second launch: show the guide.
 constexpr UINT WM_APP_SHOW_GUIDE = WM_APP + 10;
 // `WindowPiles.exe --stats`: the running instance opens "작업 기록".
@@ -183,6 +187,57 @@ private:
     // windows back after a restart (its "On startup" setting).
     void CheckBrowserStartup(const Pile& pile);
     void RememberLaunch(Member& m);  // how to bring its window back later (app/relaunch.h)
+
+    // Browser link (app/browser_protocol.h, extension/): the "Sideck for Chrome" extension, one connection per
+    // browser profile, each relayed by a WindowPilesHost.exe. With it, Sideck knows which browser window is which
+    // window of the extension, and:
+    //   1. a link from another app that lands in a folded window moves to a window of its own (the extension
+    //      detaches the tab) and the folded window goes back into its pile;
+    //   2. folding a browser window discards its other tabs (설정: 접은 크롬 창 탭 잠재우기);
+    //   3. each browser window's tab addresses are kept with its pile (Member::tabs), to reopen it after a reboot.
+    // Windows are paired when the extension says which of its windows has the focus (the foreground window is
+    // that one), or by the title of the active tab when only one window of the piles has it.
+    struct BrowserWin {
+        int id = 0;
+        std::wstring title;  // its active tab's
+        std::vector<std::wstring> tabs;
+    };
+    struct BrowserLink {
+        std::wstring exe;  // the browser (lower case); empty if the host couldn't tell
+        std::vector<BrowserWin> windows;
+    };
+    struct BrowserRef {
+        HWND host = nullptr;
+        int win = 0;
+    };
+    std::map<HWND, BrowserLink> links_;       // host's relay window → its profile
+    std::map<HWND, BrowserRef> browserWins_;  // a pile's browser window → its window in the extension
+    std::map<HWND, double> shownByApp_;       // folded windows their app put on screen itself (OnMemberShown), when
+    struct Rehide {
+        double at = 0;
+        bool detached = false;  // the link's tab is out of it
+    };
+    std::map<HWND, Rehide> rehide_;  // a link's tab moved out of it: back into its pile once it is out
+    bool browserSleep_ = true;       // 설정: 접은 크롬 창 탭 잠재우기
+    void RegisterBrowserHost();      // the host's manifest and registry entries (Chrome, Edge, Brave, Whale)
+    void OnBrowserData(HWND host, ULONG_PTR kind, const std::string& data);
+    void OnBrowserMessage(HWND host, BrowserLink& link, const json::Value& msg);
+    void SendToBrowser(HWND host, const std::string& msg);
+    bool IsWindowOfBrowser(HWND hwnd, const std::wstring& exe);
+    void PairBrowserWindow(HWND hwnd, HWND host, int win);
+    void PairByTitle(HWND host, BrowserLink& link);
+    void TakeBrowserTabs(HWND host, const BrowserLink& link);  // the paired windows' tabs into their members
+    // 1: a tab no other tab opened. `retry`: once more a moment later if the window isn't known yet (the
+    // browser may put the folded window on screen just after it says so).
+    void OnBrowserTab(HWND host, BrowserLink& link, int win, int tab, bool retry = true);
+    struct PendingTab {
+        HWND host = nullptr;
+        int win = 0, tab = 0;
+    };
+    std::vector<PendingTab> pendingTabs_;
+    void OnBrowserDetached(HWND host, int from, bool ok);
+    void SleepBrowserTabs(const std::vector<HWND>& windows);  // 2: just folded
+    void DropBrowserLink(HWND host);
     void AdoptLaunched();             // started from a card, no new window: take its running one
     // The next window of `exePath` (within a minute) joins the pile: it was opened from the pile.
     void JoinNextWindow(Pile& pile, const std::wstring& exePath);

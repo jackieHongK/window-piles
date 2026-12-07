@@ -47,6 +47,7 @@ enum Hit {
     kHitBullets,
     kHitRest,
     kHitInterrupt,
+    kHitBrowserSleep,
     kHitSide = 30,  // + 0 left, 1 right
     kHitFolder = 40,
     kHitIdentify = 49,
@@ -153,6 +154,10 @@ void GuideWindow::Layout() {
     row(kHitMarks, L"창에 더미 색 표시", L"펼친 더미의 창마다 위쪽 끝에 더미 색 작은 탭", S(kToggleW), false);
     row(kHitInterrupt, L"끼어들기 키 Win+Alt+Space", L"딴 일이 오면 한 번: 책상을 비워요 · 다시 한 번: 새 더미로 묶고 돌아가요", S(kToggleW), false);
     row(kHitRest, L"더미 속 앱 쉬게 하기", L"메모리는 먼저 내주고 전력은 아껴요 · 바쁜 앱은 그대로", S(kToggleW), false);
+    row(kHitBrowserSleep, L"접은 크롬 창 탭 잠재우기",
+        s_.browserLinks > 0 ? L"Sideck 확장 연결됨 · 접을 때 안 보는 탭의 메모리를 비워요"
+                            : L"크롬에 Sideck 확장(함께 든 extension 폴더)을 설치하면 동작해요",
+        S(kToggleW), false);
     row(kHitTheme, L"화면 테마", L"'시스템'은 Windows 앱 모드를 따라가요", 3 * S(kSideW) + 2 * S(2), false);
     for (int i = 0; i < 3; ++i) {
         int x = rows_.back().control.left + i * (S(kSideW) + S(2));
@@ -273,9 +278,9 @@ void GuideWindow::Paint(HDC dc) {
                 c.Text(r.note, {lr.left, lr.bottom, lr.right, lr.bottom + S(18)}, kMutedFg, S(12), false,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             if (r.hit == kHitAutostart || r.hit == kHitShown || r.hit == kHitMarks || r.hit == kHitRest || r.hit == kHitInterrupt || r.hit == kHitBullets || r.hit == kHitOrganizer ||
-                r.hit == kHitSlide) {
+                r.hit == kHitSlide || r.hit == kHitBrowserSleep) {
                 bool on = r.hit == kHitAutostart ? s_.autostart : r.hit == kHitShown ? s_.shown
-                          : r.hit == kHitMarks ? s_.marks : r.hit == kHitRest ? s_.rest : r.hit == kHitInterrupt ? s_.interrupt : r.hit == kHitBullets ? s_.roundBullets : r.hit == kHitOrganizer ? s_.organizer : s_.slide;
+                          : r.hit == kHitMarks ? s_.marks : r.hit == kHitRest ? s_.rest : r.hit == kHitBrowserSleep ? s_.browserSleep : r.hit == kHitInterrupt ? s_.interrupt : r.hit == kHitBullets ? s_.roundBullets : r.hit == kHitOrganizer ? s_.organizer : s_.slide;
                 const RECT& t = r.control;
                 c.FillRoundRect(t, S(kToggleH / 2), on ? kPrimary : kBorderStrong);
                 int k = S(kToggleH - 4);
@@ -381,6 +386,7 @@ void GuideWindow::Click(int hit) {
         else if (hit == kHitShown) next.shown = !next.shown;
         else if (hit == kHitMarks) next.marks = !next.marks;
         else if (hit == kHitRest) next.rest = !next.rest;
+        else if (hit == kHitBrowserSleep) next.browserSleep = !next.browserSleep;
         else if (hit == kHitInterrupt) next.interrupt = !next.interrupt;
         else if (hit == kHitBullets) next.roundBullets = !next.roundBullets;
         else if (hit == kHitOrganizer) next.organizer = !next.organizer;
