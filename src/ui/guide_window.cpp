@@ -51,6 +51,7 @@ enum Hit {
     kHitFolder = 40,
     kHitIdentify = 49,
     kHitDisplay = 50,  // + display index (left to right)
+    kHitTheme = 90,    // + 0 as Windows, 1 light, 2 dark
 };
 
 }  // namespace
@@ -152,6 +153,11 @@ void GuideWindow::Layout() {
     row(kHitMarks, L"창에 더미 색 표시", L"펼친 더미의 창마다 위쪽 끝에 더미 색 작은 탭", S(kToggleW), false);
     row(kHitInterrupt, L"끼어들기 키 Win+Alt+Space", L"딴 일이 오면 한 번: 책상을 비워요 · 다시 한 번: 새 더미로 묶고 돌아가요", S(kToggleW), false);
     row(kHitRest, L"더미 속 앱 쉬게 하기", L"메모리는 먼저 내주고 전력은 아껴요 · 바쁜 앱은 그대로", S(kToggleW), false);
+    row(kHitTheme, L"화면 테마", L"'시스템'은 Windows 앱 모드를 따라가요", 3 * S(kSideW) + 2 * S(2), false);
+    for (int i = 0; i < 3; ++i) {
+        int x = rows_.back().control.left + i * (S(kSideW) + S(2));
+        themeRects_[i] = {x, rows_.back().control.top - S(4), x + S(kSideW), rows_.back().control.bottom + S(4)};
+    }
     endGroup();
     y += S(24);
     section(1);
@@ -275,26 +281,27 @@ void GuideWindow::Paint(HDC dc) {
                 int k = S(kToggleH - 4);
                 int kx = on ? t.right - S(2) - k : t.left + S(2);
                 c.FillRoundRect({kx, t.top + S(2), kx + k, t.top + S(2) + k}, k / 2, kBackground);
-            } else if (r.hit == kHitSide || r.hit == kHitDisplay) {
+            } else if (r.hit == kHitSide || r.hit == kHitDisplay || r.hit == kHitTheme) {
                 // Segmented: the chosen one raised on the track (surface, hairline), not filled with the accent.
-                bool side = r.hit == kHitSide;
-                int n = side ? 2 : (int)displayRects_.size();
-                const RECT* seg = side ? sideRects_ : displayRects_.data();
+                bool side = r.hit == kHitSide, look = r.hit == kHitTheme;
+                int n = look ? 3 : side ? 2 : (int)displayRects_.size();
+                const RECT* seg = look ? themeRects_ : side ? sideRects_ : displayRects_.data();
                 if (n > 0) {
                     RECT track{seg[0].left - S(2), seg[0].top - S(2), seg[n - 1].right + S(2), seg[0].bottom + S(2)};
                     c.FillRoundRect(track, S(kRadius), kActive);
                 }
                 for (int i = 0; i < n; ++i) {
-                    bool on = side ? s_.right == (i == 1) : s_.monitor == displays_[i].device;
-                    int hit = (side ? kHitSide : kHitDisplay) + i;
+                    bool on = look ? s_.theme == i : side ? s_.right == (i == 1) : s_.monitor == displays_[i].device;
+                    int hit = (look ? kHitTheme : side ? kHitSide : kHitDisplay) + i;
                     if (on) {
                         c.FillRoundRect(seg[i], S(kRadiusSm), kBackground);
                         c.StrokeRoundRect(seg[i], S(kRadiusSm), 1, kBorder);
                     }
-                    std::wstring t = side ? (i ? L"오른쪽" : L"왼쪽") : std::to_wstring(i + 1);
+                    const wchar_t* const looks[] = {L"시스템", L"라이트", L"다크"};
+                    std::wstring t = look ? looks[i] : side ? (i ? L"오른쪽" : L"왼쪽") : std::to_wstring(i + 1);
                     c.Text(t, seg[i], on || hover_ == hit ? kForeground : kSubtleFg, S(13), on, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
-                if (!side) {
+                if (r.hit == kHitDisplay) {
                     c.FillRoundRect(identifyRect_, S(kRadius), hover_ == kHitIdentify ? kMuted : kBackground);
                     c.StrokeRoundRect(identifyRect_, S(kRadius), 1, kBorderStrong);
                     c.Text(L"식별", identifyRect_, kForeground, S(13), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -339,6 +346,9 @@ int GuideWindow::HitAt(POINT p) const {
         if (r.hit == kHitSide) {
             for (int i = 0; i < 2; ++i)
                 if (PtInRect(&sideRects_[i], p)) return kHitSide + i;
+        } else if (r.hit == kHitTheme) {
+            for (int i = 0; i < 3; ++i)
+                if (PtInRect(&themeRects_[i], p)) return kHitTheme + i;
         } else if (r.hit == kHitDisplay) {
             for (int i = 0; i < (int)displayRects_.size(); ++i)
                 if (PtInRect(&displayRects_[i], p)) return kHitDisplay + i;
@@ -376,6 +386,7 @@ void GuideWindow::Click(int hit) {
         else if (hit == kHitOrganizer) next.organizer = !next.organizer;
         else if (hit == kHitSlide) next.slide = !next.slide;
         else if (hit == kHitSide || hit == kHitSide + 1) next.right = hit == kHitSide + 1;
+        else if (hit >= kHitTheme && hit < kHitTheme + 3) next.theme = hit - kHitTheme;
         else if (hit >= kHitDisplay && hit < kHitDisplay + (int)displays_.size()) next.monitor = displays_[hit - kHitDisplay].device;
         set_(next);
         s_ = get_();  // as it really is now

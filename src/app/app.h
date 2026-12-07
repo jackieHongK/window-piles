@@ -31,6 +31,9 @@ constexpr UINT WM_APP_SHOW_GUIDE = WM_APP + 10;
 constexpr UINT WM_APP_SHOW_STATS = WM_APP + 11;
 constexpr wchar_t kMainWindowClass[] = L"WindowPilesMain";
 
+// The theme the user picked in 설정 (theme.light / theme.dark in the data folder), else Windows' app mode.
+bool PrefersDark();
+
 class App : public PileHost, public DragHost, public OrganizerHost {
 public:
     App();

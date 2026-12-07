@@ -276,6 +276,12 @@ void SetFlag(const wchar_t* name, bool on) {
 
 }  // namespace
 
+bool PrefersDark() {
+    if (FlagExists(L"theme.dark")) return true;
+    if (FlagExists(L"theme.light")) return false;
+    return theme::SystemPrefersDark();
+}
+
 App* App::instance_ = nullptr;
 
 App::App() { instance_ = this; }
@@ -328,6 +334,7 @@ int App::Run() {
             s.marks = marks_ != nullptr;
             s.rest = restApps_;
             s.interrupt = !FlagExists(L"interrupt.off");
+            s.theme = FlagExists(L"theme.dark") ? 2 : FlagExists(L"theme.light") ? 1 : 0;
             s.organizer = organizer_ != nullptr;
             Organizer::Place p = organizer_ ? organizer_->place() : LoadOrganizerPlace();
             s.right = p.right;
@@ -355,6 +362,11 @@ int App::Run() {
             if (s.interrupt != !FlagExists(L"interrupt.off")) {
                 SetFlag(L"interrupt.off", !s.interrupt);
                 SetInterruptKey(s.interrupt);
+            }
+            if (s.theme != (FlagExists(L"theme.dark") ? 2 : FlagExists(L"theme.light") ? 1 : 0)) {
+                SetFlag(L"theme.light", s.theme == 1);
+                SetFlag(L"theme.dark", s.theme == 2);
+                OnThemeChanged();
             }
             if (s.roundBullets != MemoRoundBullets()) {
                 SetMemoRoundBullets(s.roundBullets);
@@ -2009,7 +2021,7 @@ void App::Revalidate() {
 
 void App::OnThemeChanged() {
     if (GetEnvironmentVariableW(L"WINDOWPILES_THEME", nullptr, 0)) return;  // pinned (main.cpp)
-    if (!theme::ApplyTheme(theme::SystemPrefersDark())) return;
+    if (!theme::ApplyTheme(PrefersDark())) return;
     Log("theme: %s", theme::IsDark() ? "dark" : "light");
     for (auto& p : piles_) p->view->Render();
     UpdateFrame();

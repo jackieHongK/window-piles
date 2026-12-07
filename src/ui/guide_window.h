@@ -19,6 +19,7 @@ struct AppSettings {
     bool marks = true;       // a tab in the pile's color on each window of an open pile
     bool rest = true;        // apps whose every window is in a pile step back (app/background.h)
     bool interrupt = true;   // the 끼어들기 key (Win+Alt+Space) puts what is on the desk away
+    int theme = 0;           // 0 as Windows (app mode), 1 light, 2 dark
     bool organizer = true;   // the edge organizer is on
     bool right = true;       // ... on the right edge
     std::wstring monitor;    // ... of this display (device name, common/displays.h)
@@ -67,7 +68,7 @@ private:
     std::vector<Row> rows_;
     std::vector<std::pair<int, RECT>> sections_;  // index into kSections, title rect
     std::vector<RECT> groups_;                    // each section's rows sit in one bordered group
-    RECT tabsRect_{}, tabRects_[2]{}, sideRects_[2]{}, folderRect_{}, folderButton_{};
+    RECT tabsRect_{}, tabRects_[2]{}, sideRects_[2]{}, themeRects_[3]{}, folderRect_{}, folderButton_{};
     std::vector<DisplayInfo> displays_;  // as connected when the window was laid out
     std::vector<RECT> displayRects_;     // one button per display
     RECT identifyRect_{};                // "식별": each display shows its number

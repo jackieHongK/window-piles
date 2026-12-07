@@ -137,10 +137,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     int rc;
     {
-        // Before anything is drawn. WINDOWPILES_THEME=dark|light pins it (screenshots, tests).
+        // Before anything is drawn: the theme picked in 설정, else Windows' app mode.
+        // WINDOWPILES_THEME=dark|light pins it (screenshots, tests).
         wchar_t pin[8] = {};
         GetEnvironmentVariableW(L"WINDOWPILES_THEME", pin, 8);
-        wp::theme::ApplyTheme(*pin ? wcscmp(pin, L"dark") == 0 : wp::theme::SystemPrefersDark());
+        wp::theme::ApplyTheme(*pin ? wcscmp(pin, L"dark") == 0 : wp::PrefersDark());
         wp::App app;
         rc = app.Run();
     }
