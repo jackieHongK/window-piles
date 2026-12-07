@@ -21,6 +21,8 @@
 #include "ui/inline_rename.h"
 #include "ui/menu.h"
 #include "ui/pile_editor.h"
+#include "ui/close_confirm.h"
+#include "ui/undo_toast.h"
 #include "ui/theme.h"
 
 namespace wp {
@@ -48,6 +50,12 @@ constexpr UINT WM_APP_HIDDEN_FRONT = WM_APP + 7;  // a folded window became the 
 constexpr UINT_PTR kTimerHiddenFront = 11;      // ... checked a moment later (OnHiddenActivated)
 constexpr UINT_PTR kTimerDisplaySettle = 12;    // a few re-checks while displays come and go (DisplaySettleTick)
 constexpr int kDisplaySettleTicks = 8;          // ... one a second, for this many seconds after the last change
+constexpr UINT WM_APP_APPBAR = WM_APP + 20;      // Explorer's app bar notifications (ABN_FULLSCREENAPP)
+constexpr UINT WM_APP_FULLSCREEN = WM_APP + 21;  // the foreground window changed: a full-screen app?
+constexpr UINT_PTR kTimerFullscreen = 13;        // ... looked at a moment later, once per burst
+constexpr UINT_PTR kTimerCloseAll = 14;          // 창 모두 닫기: the windows are out, ask them to close
+constexpr UINT_PTR kTimerCloseCheck = 15;        // ... and later, which are still open
+constexpr UINT WM_APP_CAPTURED = WM_APP + 22;    // a fold's previews are in (SnapshotEngine::CaptureAsync)
 // How long after start-up windows reopened by their apps are put back into their piles.
 constexpr double kReclaimWindowMs = 15 * 60 * 1000;
 constexpr UINT kTrayId = 1;
@@ -73,6 +81,7 @@ enum MenuId : UINT {
     kMenuOnTop,
     kMenuHideUi,
     kMenuInterrupt,
+    kMenuCloseAll,
 };
 
 std::wstring FileName(const std::wstring& path) {
@@ -292,6 +301,12 @@ App::~App() {
     if (nameHook_) UnhookWinEvent(nameHook_);
     for (auto& [pid, hook] : titleHooks_) UnhookWinEvent(hook);
     if (main_) DeregisterShellHookWindow(main_);
+    if (appBar_) {
+        APPBARDATA abd{sizeof(abd)};
+        abd.hWnd = main_;
+        SHAppBarMessage(ABM_REMOVE, &abd);
+    }
+    CloseUndoToast();
     drag_.reset();
     marks_.reset();
     frame_.reset();
@@ -325,6 +340,13 @@ int App::Run() {
     Log("run: main window %p", main_);
     AddTrayIcon();
     Log("run: tray icon added");
+    {
+        // Registered only to hear when a full-screen app opens or closes; it takes no screen space.
+        APPBARDATA abd{sizeof(abd)};
+        abd.hWnd = main_;
+        abd.uCallbackMessage = WM_APP_APPBAR;
+        appBar_ = SHAppBarMessage(ABM_NEW, &abd) != 0;
+    }
     // 설정 · 사용법: reads the settings as they are, and applies what was changed there.
     guide_ = std::make_unique<GuideWindow>(
         [this] {
@@ -386,7 +408,7 @@ int App::Run() {
             if (!organizer_) return;
             if (moved) {
                 organizer_ = std::make_unique<Organizer>(*this, place);  // rebuilt on the other edge
-                if (uiHidden_) organizer_->SetVisible(false);
+                if (uiHidden_ || OrganizerOnFullscreen()) organizer_->SetVisible(false);
                 organizer_->Refresh();
             } else {
                 organizer_->SetSlide(s.slide);
@@ -685,7 +707,12 @@ void App::TakeOut(HWND hwnd, const WINDOWPLACEMENT& before) {
 
 void App::OnDragDrop(HWND hwnd, const WINDOWPLACEMENT& before, POINT cursor, DropZone zone) {
     if (zone == DropZone::RemoveFromPile) {
-        TakeOut(hwnd, before);
+        if (Pile* from = PileOf(hwnd)) {
+            PileShape shape = ShapeOf(*from);
+            std::wstring name = from->name;
+            TakeOut(hwnd, before);
+            ShowUndoToast(L"'" + name + L"' 더미에서 창을 뺐어요", cursor, [this, hwnd, shape] { UndoTakeOut(hwnd, shape); });
+        }
         return;
     }
     // Over the organizer's messenger dock: its app is kept there; the window goes back where it was.
@@ -710,6 +737,8 @@ void App::OnDragDrop(HWND hwnd, const WINDOWPLACEMENT& before, POINT cursor, Dro
         else RestoreWindow(hwnd, before, false);
         return;
     }
+    std::unique_ptr<PileShape> ownerShape;  // where it was before, for 되돌리기
+    if (owner) ownerShape = std::make_unique<PileShape>(ShapeOf(*owner));
     if (owner) {
         auto& ms = owner->members;
         ms.erase(std::remove_if(ms.begin(), ms.end(), [&](const Member& m) { return m.hwnd == hwnd; }), ms.end());
@@ -720,12 +749,19 @@ void App::OnDragDrop(HWND hwnd, const WINDOWPLACEMENT& before, POINT cursor, Dro
 
     AddMember(*target, hwnd, before);  // comes back to where it was before the drag, not to the drop spot
 
+    int targetId = target->id;
     if (target->folded) {
         HideMembers(*target, {hwnd}, false);
     } else {
         RestoreWindow(hwnd, before, false);  // joins the open pile, stays visible
         Refresh(*target);
         SaveJournal();
+    }
+    if (Pile* t = FindPile(targetId)) {
+        std::shared_ptr<PileShape> from(ownerShape.release());
+        ShowUndoToast(L"창을 '" + t->name + L"'에 넣었어요", cursor, [this, hwnd, before, targetId, from] {
+            UndoDrop(hwnd, before, targetId, from.get());
+        });
     }
 }
 
@@ -788,6 +824,10 @@ void App::ShowCard(Pile& pile) {
     if (pile.docked && organizer_) {  // lives in the organizer: no card on the desktop
         pile.view->SetVisible(false);
         organizer_->Refresh();
+        return;
+    }
+    if (OnFullscreen(pile.view->CardRect())) {  // a full-screen app on its display: back when it leaves
+        pile.view->SetVisible(false);
         return;
     }
     // Back in its own layer: right under the nearest visible card above it, not on top of everything.
@@ -1037,6 +1077,8 @@ void App::OnPileMenu(Pile& pile, POINT pt) {
                          full ? std::to_wstring(organizer_->Capacity()) + L"칸이 다 찼어요" : L"", full});
     }
     if (!pile.members.empty()) items.push_back({kMenuDissolve, L"더미 풀기", L"창은 그대로"});
+    if (!pile.members.empty())
+        items.push_back({kMenuCloseAll, L"다 끝났어요, 창 모두 닫기", L"창 " + std::to_wstring(pile.members.size()) + L"개"});
     if (!pile.missing.empty())
         items.push_back({kMenuClearMissing, L"닫힌 창 목록 지우기", std::to_wstring(pile.missing.size()) + L"개"});
     items.push_back({});
@@ -1057,7 +1099,18 @@ void App::OnPileMenu(Pile& pile, POINT pt) {
             if (p) EditStyle(*p, pt);
             break;
         case kMenuDissolve:
-            if (p) Dissolve(*p);
+            if (p) {
+                PileShape shape = ShapeOf(*p);
+                std::vector<HWND> windows;
+                for (auto& m : p->members) windows.push_back(m.hwnd);
+                std::wstring name = p->name;
+                Dissolve(*p);
+                ShowUndoToast(L"'" + name + L"' 더미를 풀었어요", pt,
+                              [this, shape, windows] { UndoDissolve(shape, windows); });
+            }
+            break;
+        case kMenuCloseAll:
+            if (p) CloseAllWindows(*p, pt);
             break;
         case kMenuDock:
             if (p) Dock(*p, !p->docked);
@@ -1252,7 +1305,10 @@ void App::Interrupt() {
 void App::UpdateAway() {
     away_.reset();
     if (uiHidden_ || quitting_ || ActivePile()) return;
-    if (Pile* p = FindPile(interruptedPile_)) away_ = std::make_unique<WorkFrame>(*p, *this, true);
+    if (Pile* p = FindPile(interruptedPile_)) {
+        away_ = std::make_unique<WorkFrame>(*p, *this, true);
+        if (FrameOnFullscreen(away_.get())) away_->Hide();
+    }
 }
 
 void App::SetInterruptKey(bool on) {
@@ -1319,7 +1375,10 @@ void App::UpdateMarks() {
     if (!uiHidden_)
         for (auto& p : piles_)
             for (auto& m : p->members)
-                if (!m.hidden && IsWindow(m.hwnd)) want.push_back({m.hwnd, p->color});
+                if (!m.hidden && IsWindow(m.hwnd) &&
+                    (fullscreen_.empty() || !std::binary_search(fullscreen_.begin(), fullscreen_.end(),
+                                                                MonitorFromWindow(m.hwnd, MONITOR_DEFAULTTONEAREST))))
+                    want.push_back({m.hwnd, p->color});
     marks_->Set(want);
 }
 
@@ -1362,10 +1421,15 @@ void App::HideMembers(Pile& pile, const std::vector<HWND>& hwnds, bool readPlace
         nextStamp_ += order.size() + 1;
         for (HWND h : visible)
             if (pile.ShowsPreview(*pile.Find(h))) shoot.push_back(h);
-        // 1) previews while the windows are still visible (spec §4.3) — only for the cards in front
-        std::vector<Image> shots = snapshots_.Capture(shoot, Scale(Pile::kPreviewW, dpi));
-        for (size_t i = 0; i < shoot.size(); ++i)
-            if (!shots[i].empty()) pile.Find(shoot[i])->snapshot = std::move(shots[i]);
+        // 1) previews while the windows are still visible (spec §4.3) — only for the cards in front. Taken off
+        //    the UI thread: the windows stay on screen until their images are in (FinishHide) and the app
+        //    answers meanwhile. Not while exiting (nothing waits for the result then).
+        bool async = !shoot.empty() && !stateFrozen_ && !quitting_;
+        if (!async) {
+            std::vector<Image> shots = snapshots_.Capture(shoot, Scale(Pile::kPreviewW, dpi));
+            for (size_t i = 0; i < shoot.size(); ++i)
+                if (!shots[i].empty()) pile.Find(shoot[i])->snapshot = std::move(shots[i]);
+        }
         std::vector<RECT> from;
         for (HWND h : visible) {
             Member* m = pile.Find(h);
@@ -1383,6 +1447,25 @@ void App::HideMembers(Pile& pile, const std::vector<HWND>& hwnds, bool readPlace
         }
         // 2) journal before hiding (spec §4.4 step 4 → 6)
         SaveJournalNow();
+        if (async) {
+            uint64_t token = ++foldSeq_;
+            for (HWND h : visible) pendingHide_[h] = token;
+            pendingFolds_.push_back({token, pileId, visible, from, readPlacement, animate});
+            snapshots_.CaptureAsync(shoot, Scale(Pile::kPreviewW, dpi), main_, WM_APP_CAPTURED, token);
+            if (pile.active) {
+                pile.active = false;
+                frame_.reset();
+            }
+            pile.folded = true;
+            visible.clear();  // hidden in FinishHide
+        }
+    }
+    if (!visible.empty()) {
+        std::vector<RECT> from;
+        for (HWND h : visible)
+            if (Member* m = pile.Find(h); m && HasArea(m->lastRect) && pile.ShowsPreview(*m) && IsWindowVisible(h) &&
+                                          !IsIconic(h))
+                from.push_back(m->lastRect);
         // 3) hide the originals (async: a hung app can't block us) and gather them into the card
         for (HWND h : visible) {
             ShowWindowAsync(h, SW_HIDE);
@@ -1409,6 +1492,44 @@ void App::HideMembers(Pile& pile, const std::vector<HWND>& hwnds, bool readPlace
     ShowCard(*p);
     Refresh(*p);
     SaveJournal();
+}
+
+void App::FinishHide(SnapshotEngine::Done* result) {
+    std::unique_ptr<SnapshotEngine::Done> done(result);
+    auto it = std::find_if(pendingFolds_.begin(), pendingFolds_.end(),
+                           [&](const PendingFold& f) { return f.token == done->token; });
+    if (it == pendingFolds_.end()) return;
+    PendingFold f = std::move(*it);
+    pendingFolds_.erase(it);
+    // Still put away by this fold? (Opened again meanwhile: it stays; folded again: that fold hides it.)
+    auto mine = [&](HWND h) -> Member* {
+        auto ph = pendingHide_.find(h);
+        if (ph == pendingHide_.end() || ph->second != f.token) return nullptr;
+        Pile* p = PileOf(h);
+        Member* m = p ? p->Find(h) : nullptr;
+        return m && m->hidden ? m : nullptr;
+    };
+    for (size_t i = 0; i < done->windows.size() && i < done->images.size(); ++i)
+        if (Member* m = mine(done->windows[i]); m && !done->images[i].empty()) m->snapshot = std::move(done->images[i]);
+    std::vector<HWND> hide;
+    for (HWND h : f.windows) {
+        Member* m = mine(h);
+        pendingHide_.erase(h);
+        if (!m) continue;
+        hide.push_back(h);
+        ShowWindowAsync(h, SW_HIDE);
+        if (!f.readPlacement) MoveHiddenTo(h, m->placement);  // dropped next to the card: back to its own place
+    }
+    Pile* p = FindPile(f.pileId);
+    if (!p) return;
+    Refresh(*p);  // the new previews
+    if (!hide.empty()) {
+        if (f.animate && p->folded && !f.from.empty()) {
+            RECT card = p->docked && organizer_ ? organizer_->HandleRect() : p->view->CardRect();
+            AnimateRects(f.from, std::vector<RECT>(f.from.size(), card), p->color, kAnimMs, true);
+        }
+        SetTimer(main_, kTimerVerify, 500, nullptr);
+    }
 }
 
 void App::Fold(Pile& pile) {
@@ -1489,7 +1610,7 @@ void App::Expand(Pile& pile, bool makeActive) {
         // Opening a pile ends any interruption.
         interruptedPile_ = 0;
         away_.reset();
-        if (uiHidden_) frame_->Hide();
+        if (uiHidden_ || FrameOnFullscreen(frame_.get())) frame_->Hide();
         else if (organizer_) organizer_->Raise();  // the frame came up on top of it
     } else {
         ShowCard(pile);
@@ -1528,13 +1649,235 @@ void App::RestoreAll() {
     SaveJournal();
 }
 
+// ---------------------------------------------------------------------------------------------
+// 창 모두 닫기
+// ---------------------------------------------------------------------------------------------
+
+void App::CloseAllWindows(Pile& pile, POINT anchor) {
+    CloseAllSpec spec;
+    spec.pileName = pile.name;
+    spec.color = pile.color;
+    std::map<std::wstring, size_t> byApp;  // app key → index in spec.apps
+    for (auto& m : pile.members) {
+        if (!IsWindow(m.hwnd)) continue;
+        std::wstring key = AppKey(m.exePath);
+        auto it = byApp.find(key);
+        if (it == byApp.end()) {
+            CloseAllApp app;
+            app.name = FriendlyAppName(FileName(m.exePath));
+            DWORD_PTR icon = 0;
+            if (SendMessageTimeoutW(m.hwnd, WM_GETICON, ICON_SMALL2, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 100, &icon) && icon)
+                app.icon = (HICON)icon;
+            if (!app.icon) app.icon = (HICON)GetClassLongPtrW(m.hwnd, GCLP_HICONSM);
+            if (!app.icon) app.icon = (HICON)GetClassLongPtrW(m.hwnd, GCLP_HICON);
+            it = byApp.emplace(key, spec.apps.size()).first;
+            spec.apps.push_back(app);
+            if (spec.browser.empty() && IsBrowser(m.exePath)) spec.browser = app.name;
+        }
+        ++spec.apps[it->second].windows;
+        ++spec.total;
+    }
+    std::stable_sort(spec.apps.begin(), spec.apps.end(),
+                     [](const CloseAllApp& a, const CloseAllApp& b) { return a.windows > b.windows; });
+    int id = pile.id;
+    if (!ConfirmCloseAll(spec, anchor)) return;
+    Pile* p = FindPile(id);
+    if (!p) return;
+    std::vector<HWND> windows;
+    for (auto& m : p->members)
+        if (IsWindow(m.hwnd)) windows.push_back(m.hwnd);
+    Log("close all: pile %d, %zu windows", id, windows.size());
+    Dissolve(*p);  // out on the screen first, so a "save changes?" prompt is seen
+    closing_.insert(closing_.end(), windows.begin(), windows.end());
+    closeWaits_ = 0;
+    SetTimer(main_, kTimerCloseAll, 150, nullptr);
+}
+
+void App::PostCloses() {
+    // Wait (briefly) until the windows are back on screen: an app asked to close while hidden would ask about
+    // unsaved work in a prompt nobody sees.
+    if (RestoresPending() && ++closeWaits_ < 20) return;
+    KillTimer(main_, kTimerCloseAll);
+    for (HWND h : closing_)
+        if (IsWindow(h)) PostMessageW(h, WM_CLOSE, 0, 0);  // the app's own close: never killed
+    SetTimer(main_, kTimerCloseCheck, 4000, nullptr);
+}
+
+void App::CheckClosed() {
+    KillTimer(main_, kTimerCloseCheck);
+    int open = 0;
+    for (HWND h : closing_)
+        if (IsWindow(h) && IsWindowVisible(h)) ++open;
+    closing_.clear();
+    if (open)
+        Notify(L"창 " + std::to_wstring(open) + L"개가 아직 열려 있어요",
+               L"저장할지 묻고 있을 수 있어요. 확인한 뒤 닫아 주세요.");
+}
+
+// ---------------------------------------------------------------------------------------------
+// 되돌리기
+// ---------------------------------------------------------------------------------------------
+
+App::PileShape App::ShapeOf(const Pile& pile) const {
+    PileShape s;
+    s.id = pile.id;
+    s.name = pile.name;
+    s.customName = pile.customName;
+    s.color = pile.color;
+    s.docked = pile.docked;
+    s.dockOrder = pile.dockOrder;
+    s.folded = pile.folded;
+    s.pos = pile.pos;
+    s.missing = pile.missing;
+    s.files = pile.files;
+    return s;
+}
+
+Pile& App::Recreate(const PileShape& s) {
+    auto p = std::make_unique<Pile>();
+    p->id = FindPile(s.id) ? nextId_++ : s.id;
+    p->name = s.name;
+    p->customName = s.customName;
+    p->color = s.color;
+    p->docked = s.docked && organizer_ && !organizer_->Full();
+    p->dockOrder = s.dockOrder;
+    p->folded = true;
+    p->pos = s.pos;
+    p->missing = s.missing;
+    p->files = s.files;
+    p->view = std::make_unique<PileWindow>(*p, *this);
+    piles_.push_back(std::move(p));
+    return *piles_.back();
+}
+
+void App::UndoDrop(HWND hwnd, const WINDOWPLACEMENT& before, int targetId, const PileShape* owner) {
+    Pile* t = PileOf(hwnd);
+    if (!IsWindow(hwnd) || !t || t->id != targetId) return;  // moved on meanwhile: leave it
+    Log("undo: window out of pile %d", targetId);
+    TakeOut(hwnd, before);  // back where it was before the drag, shown
+    if (owner) {  // it came from another pile: back into that one
+        Pile* o = FindPile(owner->id);
+        if (!o) o = &Recreate(*owner);
+        AddMember(*o, hwnd, before);
+        if (o->folded) HideMembers(*o, {hwnd}, false);
+        else Refresh(*o);
+    }
+    SaveJournal();
+    PersistSoon();
+}
+
+void App::UndoTakeOut(HWND hwnd, const PileShape& shape) {
+    if (!IsWindow(hwnd) || PileOf(hwnd) || !CanPile(hwnd)) return;  // closed, or put in a pile meanwhile
+    Log("undo: window back into pile %d", shape.id);
+    Pile* p = FindPile(shape.id);
+    if (!p) {
+        p = &Recreate(shape);
+        p->folded = shape.folded;
+    }
+    WINDOWPLACEMENT wp{sizeof(wp)};
+    GetWindowPlacement(hwnd, &wp);
+    AddMember(*p, hwnd, wp);
+    if (p->folded) {
+        HideMembers(*p, {hwnd}, true);
+    } else {
+        if (!p->active) ShowCard(*p);
+        Refresh(*p);
+    }
+    SaveJournal();
+    PersistSoon();
+}
+
+void App::UndoDissolve(const PileShape& shape, const std::vector<HWND>& windows) {
+    if (FindPile(shape.id)) return;
+    std::vector<HWND> back;
+    for (HWND h : windows)
+        if (IsWindow(h) && !PileOf(h) && CanPile(h)) back.push_back(h);
+    if (back.empty() && shape.missing.empty() && shape.files.empty()) return;
+    Log("undo: pile %d made again with %zu windows", shape.id, back.size());
+    Pile& p = Recreate(shape);
+    int id = p.id;
+    for (HWND h : back) {
+        WINDOWPLACEMENT wp{sizeof(wp)};
+        GetWindowPlacement(h, &wp);
+        AddMember(p, h, wp);
+    }
+    if (shape.folded && !back.empty()) {
+        HideMembers(p, back, true);
+    } else if (Pile* q = FindPile(id)) {
+        q->folded = back.empty();
+        ShowCard(*q);
+        Refresh(*q);
+    }
+    SaveJournal();
+    PersistSoon();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Full-screen apps
+// ---------------------------------------------------------------------------------------------
+
+void App::CheckFullscreen() {
+    // Front to back: the front-most window of each display decides. One that covers the whole display (not
+    // just maximized, not the desktop) is a full-screen app. Small always-on-top windows over it (a widget, a
+    // picture-in-picture video) and click-through overlays don't count either way.
+    std::vector<HMONITOR> found, decided;
+    DWORD self = GetCurrentProcessId();
+    for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
+        if (!IsWindowVisible(h) || IsIconic(h)) continue;
+        LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        if (ex & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)) continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        if (pid == self) continue;
+        BOOL cloaked = FALSE;
+        DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+        if (cloaked) continue;
+        RECT r;
+        if (!GetWindowRect(h, &r) || r.right - r.left < 64 || r.bottom - r.top < 64) continue;
+        HMONITOR mon = MonitorFromRect(&r, MONITOR_DEFAULTTONULL);
+        if (!mon || std::find(decided.begin(), decided.end(), mon) != decided.end()) continue;
+        MONITORINFO mi{sizeof(mi)};
+        if (!GetMonitorInfoW(mon, &mi)) continue;
+        const RECT& d = mi.rcMonitor;
+        bool covers = r.left <= d.left && r.top <= d.top && r.right >= d.right && r.bottom >= d.bottom;
+        if (!covers && (ex & WS_EX_TOPMOST)) continue;
+        decided.push_back(mon);
+        if (covers && !IsZoomed(h) && !IsShellWindow(h)) found.push_back(mon);
+    }
+    std::sort(found.begin(), found.end());
+    if (found == fullscreen_) return;
+    fullscreen_ = found;
+    Log("fullscreen: %zu displays", found.size());
+    for (auto& p : piles_)
+        if (!p->active) ShowCard(*p);
+    if (organizer_) {
+        bool show = !uiHidden_ && !OrganizerOnFullscreen();
+        organizer_->SetVisible(show);
+    }
+    UpdateFrame();
+    if (frame_ && !uiHidden_ && !FrameOnFullscreen(frame_.get()) && organizer_) organizer_->Raise();
+    UpdateAway();
+    UpdateMarks();
+}
+
+bool App::OnFullscreen(const RECT& r) const {
+    if (fullscreen_.empty()) return false;
+    return std::binary_search(fullscreen_.begin(), fullscreen_.end(), MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST));
+}
+
+bool App::OrganizerOnFullscreen() const { return organizer_ && OnFullscreen(organizer_->HandleRect()); }
+
+bool App::FrameOnFullscreen(const WorkFrame* frame) const {
+    return frame && !fullscreen_.empty() && frame->OnAnyOf(fullscreen_);
+}
+
 void App::VerifyHidden() {
     KillTimer(main_, kTimerVerify);
     int failed = 0;
     for (auto& p : piles_) {
         bool changed = false;
         for (auto& m : p->members)
-            if (m.hidden && IsWindow(m.hwnd) && IsWindowVisible(m.hwnd)) {
+            if (m.hidden && IsWindow(m.hwnd) && IsWindowVisible(m.hwnd) && !pendingHide_.count(m.hwnd)) {
                 m.hidden = false;  // the app refused or re-showed itself: treat as taken out
                 changed = true;
                 ++failed;
@@ -1691,7 +2034,7 @@ void App::OnMemberShown(HWND hwnd) {
     Pile* p = PileOf(hwnd);
     if (!p) return;
     Member* m = p->Find(hwnd);
-    if (!m->hidden || !IsWindowVisible(hwnd)) return;
+    if (!m->hidden || !IsWindowVisible(hwnd) || pendingHide_.count(hwnd)) return;  // (still on screen until its preview is in)
     m->hidden = false;  // the app brought itself back (e.g. a messenger): respect that
     m->attention = false;
     Refresh(*p);
@@ -1719,6 +2062,7 @@ void App::OnHiddenActivated(HWND hwnd) {
 void CALLBACK App::OnObjectEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD, DWORD) {
     if (!instance_ || idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !hwnd) return;
     if (event == EVENT_SYSTEM_FOREGROUND) {
+        PostMessageW(instance_->main_, WM_APP_FULLSCREEN, 0, 0);
         DWORD pid = 0;
         GetWindowThreadProcessId(hwnd, &pid);
         if (instance_->background_.Has(pid)) PostMessageW(instance_->main_, WM_APP_BACKGROUND, 0, 0);
@@ -1823,6 +2167,10 @@ void App::ShowTrayMenu() {
 
 void App::UpdateFrame() {
     if (!frame_ || uiHidden_) return;
+    if (FrameOnFullscreen(frame_.get())) {  // a full-screen app on one of its displays: out of its way
+        frame_->Hide();
+        return;
+    }
     frame_->Update();
     if (organizer_) organizer_->Raise();  // the frame puts itself on top: the organizer goes back above it
 }
@@ -1831,10 +2179,10 @@ void App::SetUiHidden(bool hide) {
     if (hide == uiHidden_) return;
     uiHidden_ = hide;
     Log("ui: %s", hide ? "hidden" : "shown");
-    if (organizer_) organizer_->SetVisible(!hide);
+    if (organizer_) organizer_->SetVisible(!hide && !OrganizerOnFullscreen());
     if (frame_) {
         if (hide) frame_->Hide();
-        else frame_->Update();
+        else UpdateFrame();
     }
     UpdateAway();
     for (auto& p : piles_)
@@ -1849,7 +2197,7 @@ void App::SetOrganizer(bool on) {
     if (on) {
         organizer_ = std::make_unique<Organizer>(*this, LoadOrganizerPlace());
         displaysKey_ = DisplaysKey();
-        if (uiHidden_) organizer_->SetVisible(false);
+        if (uiHidden_ || OrganizerOnFullscreen()) organizer_->SetVisible(false);
         for (auto& p : piles_)
             if (p->docked) p->view->SetVisible(false);
         organizer_->Refresh();
@@ -2014,7 +2362,7 @@ void App::Revalidate() {
     displaysKey_ = key;
     if (changed && organizer_) {
         organizer_ = std::make_unique<Organizer>(*this, organizer_->place());
-        if (uiHidden_) organizer_->SetVisible(false);
+        if (uiHidden_ || OrganizerOnFullscreen()) organizer_->SetVisible(false);
         organizer_->Refresh();
     }
 }
@@ -2027,7 +2375,7 @@ void App::OnThemeChanged() {
     UpdateFrame();
     if (organizer_) {  // built again, as after a display change: every part of it drawn in the new colors
         organizer_ = std::make_unique<Organizer>(*this, organizer_->place());
-        if (uiHidden_) organizer_->SetVisible(false);
+        if (uiHidden_ || OrganizerOnFullscreen()) organizer_->SetVisible(false);
         organizer_->Refresh();
     }
     RestyleMemoWindows();
@@ -2276,6 +2624,11 @@ LRESULT App::HandleMain(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_APP_TITLE: OnTitleChanged((HWND)wp); return 0;
         case WM_APP_FLUSH: Flush(); return 0;
         case WM_APP_BACKGROUND: UpdateBackground(); return 0;
+        case WM_APP_APPBAR:
+            if (wp == ABN_FULLSCREENAPP) SetTimer(main_, kTimerFullscreen, 150, nullptr);
+            return 0;
+        case WM_APP_FULLSCREEN: SetTimer(main_, kTimerFullscreen, 150, nullptr); return 0;
+        case WM_APP_CAPTURED: FinishHide((SnapshotEngine::Done*)lp); return 0;
         case WM_HOTKEY:
             if (wp == kHotkeyInterrupt) Interrupt();
             return 0;
@@ -2319,6 +2672,11 @@ LRESULT App::HandleMain(UINT msg, WPARAM wp, LPARAM lp) {
                     Notify(L"더미를 다시 묶었어요", L"다시 열린 창 " + std::to_wstring(reclaimed_) + L"개를 원래 더미로 돌려놨어요.");
                 reclaimed_ = 0;
             } else if (wp == kTimerReclaimFold) FoldReclaimed();
+            else if (wp == kTimerFullscreen) {
+                KillTimer(main_, kTimerFullscreen);
+                CheckFullscreen();
+            } else if (wp == kTimerCloseAll) PostCloses();
+            else if (wp == kTimerCloseCheck) CheckClosed();
             else if (wp == kTimerAdopt) AdoptLaunched();
             else if (wp == kTimerHiddenFront) {
                 KillTimer(main_, kTimerHiddenFront);

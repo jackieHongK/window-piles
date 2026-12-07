@@ -4,6 +4,7 @@
 
 #include <windows.h>
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -20,6 +21,15 @@ public:
     // Captures all given windows in parallel. Minimized/hidden windows are skipped (no frame would
     // arrive). Result[i] is empty when capture failed; the caller then uses an icon card.
     std::vector<Image> Capture(const std::vector<HWND>& windows, int targetWidth);
+
+    // The same, off the calling thread (one capture at a time, in order): when done, `msg` is posted to
+    // `notify` with a Done* as lParam, which the receiver deletes. Folding a pile doesn't wait on it.
+    struct Done {
+        uint64_t token = 0;
+        std::vector<HWND> windows;
+        std::vector<Image> images;
+    };
+    void CaptureAsync(const std::vector<HWND>& windows, int targetWidth, HWND notify, UINT msg, uint64_t token);
 
     // Releases the D3D device if unused for `idleMs`. Call periodically.
     void ReleaseIfIdle(double idleMs);

@@ -22,6 +22,7 @@ public:
     WorkFrame& operator=(const WorkFrame&) = delete;
 
     void Update();  // re-read monitors, name, color, count (and show it again after Hide)
+    bool OnAnyOf(const std::vector<HMONITOR>& monitors) const;  // drawn on one of these displays
     void Hide();
     bool HitTab(POINT pt) const;
     void SetHot(bool hot);

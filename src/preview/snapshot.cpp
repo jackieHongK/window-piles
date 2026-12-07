@@ -12,6 +12,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 
 #include "common/win_util.h"
 
@@ -163,6 +167,20 @@ struct Job {
 }  // namespace
 
 struct SnapshotEngine::Impl {
+    std::mutex mu;  // one capture at a time (the device is shared); the idle release waits its turn
+    // CaptureAsync: one worker thread, started on first use, and its queue.
+    struct Request {
+        std::vector<HWND> windows;
+        int targetWidth = 0;
+        HWND notify = nullptr;
+        UINT msg = 0;
+        uint64_t token = 0;
+    };
+    std::thread worker;
+    std::mutex qmu;
+    std::condition_variable qcv;
+    std::deque<Request> queue;
+    bool stop = false;
     Device dev;
     bool haveDevice = false;
     int supported = -1;  // GraphicsCaptureSession::IsSupported(), asked once (it is not cheap)
@@ -269,9 +287,46 @@ struct SnapshotEngine::Impl {
 };
 
 SnapshotEngine::SnapshotEngine() : impl_(std::make_unique<Impl>()) {}
-SnapshotEngine::~SnapshotEngine() = default;
+SnapshotEngine::~SnapshotEngine() {
+    if (impl_->worker.joinable()) {  // a capture in flight ends within its timeouts
+        {
+            std::lock_guard<std::mutex> lock(impl_->qmu);
+            impl_->stop = true;
+        }
+        impl_->qcv.notify_all();
+        impl_->worker.join();
+    }
+}
+
+void SnapshotEngine::CaptureAsync(const std::vector<HWND>& windows, int targetWidth, HWND notify, UINT msg,
+                                  uint64_t token) {
+    {
+        std::lock_guard<std::mutex> lock(impl_->qmu);
+        impl_->queue.push_back({windows, targetWidth, notify, msg, token});
+    }
+    impl_->qcv.notify_one();
+    if (impl_->worker.joinable()) return;
+    impl_->worker = std::thread([this] {
+        HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        for (;;) {
+            Impl::Request req;
+            {
+                std::unique_lock<std::mutex> lock(impl_->qmu);
+                impl_->qcv.wait(lock, [this] { return impl_->stop || !impl_->queue.empty(); });
+                if (impl_->stop) break;
+                req = std::move(impl_->queue.front());
+                impl_->queue.pop_front();
+            }
+            auto* done = new Done{req.token, req.windows, {}};
+            done->images = Capture(req.windows, req.targetWidth);
+            if (!PostMessageW(req.notify, req.msg, 0, (LPARAM)done)) delete done;
+        }
+        if (SUCCEEDED(co)) CoUninitialize();
+    });
+}
 
 std::vector<Image> SnapshotEngine::Capture(const std::vector<HWND>& windows, int targetWidth) {
+    std::lock_guard<std::mutex> lock(impl_->mu);
     std::vector<Image> result(windows.size());
     std::vector<std::shared_ptr<Job>> jobs(windows.size());
     bool any = false;
@@ -320,6 +375,8 @@ std::vector<Image> SnapshotEngine::Capture(const std::vector<HWND>& windows, int
 }
 
 void SnapshotEngine::ReleaseIfIdle(double idleMs) {
+    std::unique_lock<std::mutex> lock(impl_->mu, std::try_to_lock);
+    if (!lock.owns_lock()) return;  // capturing right now: not idle
     if (impl_->haveDevice && NowMs() - impl_->lastUse > idleMs) {
         impl_->dev = Device{};
         impl_->haveDevice = false;

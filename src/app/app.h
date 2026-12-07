@@ -85,9 +85,46 @@ private:
     void RemovePile(Pile& pile);
     void HideMembers(Pile& pile, const std::vector<HWND>& hwnds, bool readPlacement, bool animate = true);
     void Fold(Pile& pile);
+    // A fold's previews are in (taken off the UI thread): its windows that are still put away go now.
+    void FinishHide(SnapshotEngine::Done* result);
+    struct PendingFold {
+        uint64_t token = 0;
+        int pileId = 0;
+        std::vector<HWND> windows;
+        std::vector<RECT> from;  // where they were, for the gather animation
+        bool readPlacement = true, animate = true;
+    };
+    std::vector<PendingFold> pendingFolds_;
+    std::map<HWND, uint64_t> pendingHide_;  // put away, still on screen until its fold's previews are in
+    uint64_t foldSeq_ = 0;
     void Activate(Pile& pile);                 // open and mark as "being worked on"
     void Expand(Pile& pile, bool makeActive);  // bring hidden windows back
     void Dissolve(Pile& pile);
+    // 다 끝났어요, 창 모두 닫기: asked first (ui/close_confirm.h). The windows come out of the pile, which is gone,
+    // and once they are on screen each is asked to close (WM_CLOSE, never killed), so a "save changes?" prompt
+    // is seen. A moment later, windows still open (waiting on such a prompt) are mentioned.
+    void CloseAllWindows(Pile& pile, POINT anchor);
+    void PostCloses();
+    void CheckClosed();
+    // 되돌리기 (ui/undo_toast.h): putting a window in, taking one out and undoing a pile can be taken back for a
+    // few seconds. A pile that is gone meanwhile comes back as it was (name, color, place, reopen list, files).
+    struct PileShape {
+        int id = 0;
+        std::wstring name;
+        bool customName = false;
+        COLORREF color = 0;
+        bool docked = false;
+        int dockOrder = 0;
+        bool folded = true;
+        POINT pos{};
+        std::vector<MissingWindow> missing;
+        std::vector<std::wstring> files;
+    };
+    PileShape ShapeOf(const Pile& pile) const;
+    Pile& Recreate(const PileShape& shape);  // with no windows yet
+    void UndoDrop(HWND hwnd, const WINDOWPLACEMENT& before, int targetId, const PileShape* owner);
+    void UndoTakeOut(HWND hwnd, const PileShape& shape);
+    void UndoDissolve(const PileShape& shape, const std::vector<HWND>& windows);
     void TakeOut(HWND hwnd, const WINDOWPLACEMENT& before);  // remove one window from its pile
     void RestoreAll();
     void EditStyle(Pile& pile, POINT anchor);
@@ -121,6 +158,16 @@ private:
     void DisplaysChanging();
     void OnThemeChanged();             // Windows switched between light and dark app mode
     void DisplaySettleTick();
+    // A full-screen app (a video, a game, a presentation) on a display: the cards, the edge panel, the open
+    // pile's frame and the window marks there step aside until it leaves. Looked at when the foreground window
+    // changes and when Explorer says a full-screen app opened or closed (an app bar's ABN_FULLSCREENAPP);
+    // nothing is polled.
+    void CheckFullscreen();
+    bool OnFullscreen(const RECT& r) const;
+    bool OrganizerOnFullscreen() const;
+    bool FrameOnFullscreen(const WorkFrame* frame) const;
+    std::vector<HMONITOR> fullscreen_;  // displays with a full-screen app in front, sorted
+    bool appBar_ = false;               // main_ is registered as an app bar (for ABN_FULLSCREENAPP)
     void EndSessionNow();              // logoff/shutdown/update: state already saved; exit without blocking
     void ShowStillHidden();            // fallback when a restore is stuck on a frozen app
     // After a restart, windows that apps reopen with the same app + title go back into their pile.
@@ -245,6 +292,8 @@ private:
     bool flushPosted_ = false;
     std::vector<int> refreshIds_;  // piles to redraw at the next flush
 
+    std::vector<HWND> closing_;  // asked to close (창 모두 닫기): once they are out, then checked
+    int closeWaits_ = 0;
     std::unique_ptr<StatsWindow> stats_;
     int trackedPile_ = 0;          // pile last written as open in the activity log (0: none)
     bool activityPaused_ = false;  // lock / sleep / exit

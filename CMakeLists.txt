@@ -50,6 +50,8 @@ add_executable(WindowPiles WIN32
     src/ui/menu.cpp
     src/ui/guide_window.cpp
     src/ui/pile_editor.cpp
+    src/ui/close_confirm.cpp
+    src/ui/undo_toast.cpp
     src/ui/inline_rename.cpp
     src/ui/stats_window.cpp
     src/ui/work_frame.cpp

@@ -94,6 +94,12 @@ void WorkFrame::Destroy() {
     parts_.clear();
 }
 
+bool WorkFrame::OnAnyOf(const std::vector<HMONITOR>& monitors) const {
+    for (auto& p : parts_)
+        if (std::find(monitors.begin(), monitors.end(), p.monitor) != monitors.end()) return true;
+    return false;
+}
+
 void WorkFrame::Hide() {
     for (auto& p : parts_) {
         for (HWND e : p.edges)
