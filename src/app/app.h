@@ -198,7 +198,7 @@ private:
     //    into the journal of its pile, or of the pile being worked on (activity/context_journal.h).
     //  - Folding a pile that was worked on makes a checkpoint: when, and the window used last (PileContext).
     //    After 10 minutes or more of work, folding it by hand asks for the next step (설정 to turn off).
-    //  - Opening a pile put away 30 minutes or more ago shows "이어서 하기" (ui/resume_card.h).
+    //  - Opening a pile put away 30 minutes or more ago shows where it stopped (ui/resume_card.h).
     void OnForeground(HWND hwnd);
     void EndFocusSpan();  // the stretch on the window in front so far, into the journal
     HWND focusWnd_ = nullptr;
@@ -206,10 +206,10 @@ private:
     bool focusFree_ = false;  // in no pile: used while focusPile_ was being worked on
     double focusSince_ = 0;
     void Checkpoint(Pile& pile, const char* why);
-    void AskNext(int pileId);  // after a fold: "다음에 할 일" on its card
+    void AskNext(int pileId);  // after a fold: "이어서 할 일" on its card
     void EditNext(Pile& pile, const RECT& at);
     void ShowResume(Pile& pile);
-    bool askNext_ = true;  // 설정: 접을 때 다음 할 일 묻기
+    bool askNext_ = true;  // 설정: 접을 때 이어서 할 일 묻기
 
     // Browser link (app/browser_protocol.h, extension/): the "Sideck for Chrome" extension, one connection per
     // browser profile, each relayed by a WindowPilesHost.exe. With it, Sideck knows which browser window is which

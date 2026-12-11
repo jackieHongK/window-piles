@@ -1121,7 +1121,7 @@ void App::OnPileMenu(Pile& pile, POINT pt) {
     std::vector<MenuItem> items;
     if (!pile.members.empty()) items.push_back({kMenuToggle, pile.folded ? L"펼치기" : L"접기", L"클릭"});
     items.push_back({kMenuStyle, L"이름·색 바꾸기…"});
-    items.push_back({kMenuNext, pile.ctx.next.empty() ? L"다음 작업 적기…" : L"다음 작업 고치기…"});
+    items.push_back({kMenuNext, pile.ctx.next.empty() ? L"이어서 할 일 적기…" : L"이어서 할 일 고치기…"});
     {
         const wchar_t* st = StatusLabel(StatusOf(pile));
         items.push_back({kMenuStatus, L"상태 바꾸기…", *st ? st : L"없음"});
@@ -2888,7 +2888,11 @@ void App::EndFocusSpan() {
 }
 
 void App::Checkpoint(Pile& pile, const char* why) {
-    EndFocusSpan();  // the last stretch belongs to this work
+    EndFocusSpan();  // the last stretch belongs to this work; what comes after it doesn't
+    if (focusPile_ == pile.id) {
+        focusWnd_ = nullptr;
+        focusPile_ = 0;
+    }
     // The window used last: the one followed while it was open, else the front-most of its windows.
     const Member* last = pile.lastFocus ? pile.Find(pile.lastFocus) : nullptr;
     if (!last) {
@@ -2915,19 +2919,35 @@ void App::EditNext(Pile& pile, const RECT& at) {
     int id = pile.id;
     InlineEditOptions o;
     o.maxLength = 120;
-    o.label = L"'" + pile.name + L"' 다음에 할 일 · Enter 저장 · Esc 건너뛰기";
+    o.label = L"'" + pile.name + L"'에 돌아오면 이어서 할 일";
+    o.hint = pile.ctx.next.empty() ? L"예) 3장 표 정리부터, 김 과장 회신 확인 · Enter 저장 · Esc 건너뛰기"
+                                   : L"Enter 저장 · Esc 그대로 두기 · 다 지우고 Enter면 비워요";
+    o.dot = true;
+    o.dotColor = pile.color;
     o.bold = false;
     std::wstring out;
     bool saved = InlineEdit(at, pile.ctx.next, DpiForPoint({at.left, at.top}), nullptr, out, o);
     Pile* p = FindPile(id);
     if (!p || !saved || out == p->ctx.next) return;
     // What was next is now what was done last (the note before this one), unless it was only cleared.
+    PileContext before = p->ctx;
     if (!p->ctx.next.empty() && !out.empty()) p->ctx.done = p->ctx.next;
     p->ctx.next = out;
     context::AppendEvent(id, "note", out);
     Refresh(*p);
     if (organizer_) organizer_->Refresh();
     PersistSoon();
+    // Say it was kept: the card may be out of sight (in the edge panel, put away).
+    std::wstring text = out.empty() ? L"'" + p->name + L"'의 이어서 할 일을 지웠어요"
+                                    : L"'" + p->name + L"' 이어서 할 일: " + out;
+    ShowUndoToast(text, {at.left, at.top}, [this, id, before] {
+        Pile* q = FindPile(id);
+        if (!q) return;
+        q->ctx = before;
+        Refresh(*q);
+        if (organizer_) organizer_->Refresh();
+        PersistSoon();
+    });
 }
 
 void App::OnPileNextClick(Pile& pile) {
@@ -2985,9 +3005,25 @@ void App::ShowResume(Pile& pile) {
         if (r.right > r.left) at = {(r.left + r.right) / 2, (r.top + r.bottom) / 2};
     }
     int id = pile.id;
-    ShowResumeCard(s, at, [this, id](const RECT& r) {
-        if (Pile* p = FindPile(id)) EditNext(*p, r);
-    });
+    ShowResumeCard(
+        s, at,
+        [this, id](const RECT& r) {
+            if (Pile* p = FindPile(id)) EditNext(*p, r);
+        },
+        [this, id] {
+            // The window used last, by its title then (else the first of the same app), to the front.
+            Pile* p = FindPile(id);
+            if (!p) return;
+            Member* hit = nullptr;
+            for (auto& m : p->members)
+                if (IsWindow(m.hwnd) && WindowTitle(m.hwnd) == p->ctx.lastTitle) hit = &m;
+            if (!hit)
+                for (auto& m : p->members)
+                    if (!hit && IsWindow(m.hwnd) && FriendlyAppName(FileName(m.exePath)) == p->ctx.lastApp) hit = &m;
+            if (!hit) return;
+            if (IsIconic(hit->hwnd)) ShowWindow(hit->hwnd, SW_RESTORE);
+            SetForegroundWindow(hit->hwnd);
+        });
 }
 
 // ---- Browser link (app/browser_protocol.h, extension/) ----

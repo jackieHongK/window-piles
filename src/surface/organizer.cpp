@@ -9,6 +9,7 @@
 
 #include "common/canvas.h"
 #include "common/win_util.h"
+#include "groups/pile_context.h"
 #include "notes/memo_format.h"
 #include "notes/memo_list_window.h"
 #include "notes/memo_peek.h"
@@ -536,10 +537,28 @@ void Organizer::DrawPileCard(Canvas& c, const RECT& card, Pile& p, bool hot) {
     c.FillRoundRect({head.left + S(10), dy - S(3), head.left + S(16), dy + S(3)}, S(3), p.color);
     c.Text(p.name, {head.left + S(22), head.top + S(3), pill.left - S(6), head.bottom}, kForeground, S(kTextSm), true,
            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    // The front window's top strip, as on the card; otherwise what else the pile holds.
+    // Where the work stands (status, next step) when there is something to say; otherwise the front window's top
+    // strip, as on the card, or what else the pile holds.
     RECT strip{card.left + S(8), head.bottom + S(4), card.right - S(8), card.bottom - S(8)};
     auto front = p.FrontToBack(1);
-    if (!front.empty() && !front[0]->snapshot.empty()) {
+    PileStatus status = StatusOf(p);
+    if (status != PileStatus::None || !p.ctx.next.empty()) {
+        c.FillRoundRect(strip, S(kRadiusSm), kMuted);
+        int x = strip.left + S(8);
+        if (status != PileStatus::None) {
+            COLORREF fg, bg;
+            StatusColors(status, fg, bg);
+            std::wstring label = StatusLabel(status);
+            SIZE ls = c.MeasureText(label, S(kTextXs), true);
+            RECT chip{x, strip.top + S(5), x + ls.cx + S(12), strip.bottom - S(5)};
+            c.FillRoundRect(chip, (chip.bottom - chip.top) / 2, bg);
+            c.Text(label, chip, fg, S(kTextXs), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            x = chip.right + S(6);
+        }
+        bool has = !p.ctx.next.empty();
+        c.Text(has ? L"이어서: " + p.ctx.next : L"이어서 할 일 없음", {x, strip.top, strip.right - S(8), strip.bottom},
+               has ? kForeground : kMutedFg, S(kTextSm), false, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    } else if (!front.empty() && !front[0]->snapshot.empty()) {
         c.FillRoundRect(strip, S(kRadiusSm), kMuted);
         c.DrawImage(TopPart(front[0]->snapshot, strip.right - strip.left, strip.bottom - strip.top), strip, S(kRadiusSm));
         c.StrokeRoundRect(strip, S(kRadiusSm), 1, kBorder);

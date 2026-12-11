@@ -17,7 +17,11 @@ struct RenameState {
     HWND hwnd = nullptr, edit = nullptr;
     HBRUSH brush = nullptr;
     std::function<void(const std::wstring&)> preview;
-    std::wstring label;
+    std::wstring label, hint;
+    bool dot = false;
+    COLORREF dotColor = 0;
+    RECT field{};  // client: the box around the edit (with a label)
+    int hintTop = 0;
     UINT dpi = 96;
     bool done = false, saved = false;
 };
@@ -44,9 +48,20 @@ LRESULT CALLBACK RenameProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             Canvas c(rc.right, rc.bottom);
             c.FillRoundRect(rc, 0, theme::kBackground);
             if (!HasDwmRoundedCorners()) c.StrokeRoundRect(rc, 0, 1, theme::kForeground);
-            if (!s->label.empty())
-                c.Text(s->label, {Scale(10, s->dpi), Scale(6, s->dpi), rc.right - Scale(10, s->dpi), Scale(22, s->dpi)},
-                       theme::kMutedFg, Scale(11, s->dpi), true, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            if (!s->label.empty()) {
+                auto S = [s](int v) { return Scale(v, s->dpi); };
+                int x = S(12);
+                if (s->dot) {
+                    c.FillRoundRect({x, S(10) + S(5), x + S(8), S(10) + S(13)}, S(4), s->dotColor);
+                    x += S(14);
+                }
+                c.Text(s->label, {x, S(10), rc.right - S(12), S(28)}, theme::kForeground, S(theme::kTextSm), true,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                c.StrokeRoundRect(s->field, S(theme::kRadius), 1, theme::kBorderStrong);
+                if (!s->hint.empty())
+                    c.Text(s->hint, {S(12), s->hintTop, rc.right - S(12), s->hintTop + S(18)}, theme::kMutedFg,
+                           S(theme::kTextXs), false, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
             c.Blit(dc);
             EndPaint(h, &ps);
             return 0;
@@ -79,9 +94,21 @@ bool InlineEdit(const RECT& r, const std::wstring& current, UINT dpi,
     RenameState s;
     s.preview = preview;
     s.label = options.label;
+    s.hint = options.hint;
+    s.dot = options.dot;
+    s.dotColor = options.dotColor;
     s.dpi = dpi;
     g_rn = &s;
     int w = r.right - r.left, h = r.bottom - r.top;
+    int px = Scale(options.label.empty() ? 14 : 13, dpi);
+    int eh = MeasureUiText(L"가Ag", px, options.bold).cy + Scale(2, dpi);
+    int editTop = 0;
+    if (!options.label.empty()) {  // title, the field, the hint: as tall as that
+        editTop = Scale(36, dpi);
+        s.field = {Scale(8, dpi), editTop - Scale(6, dpi), w - Scale(8, dpi), editTop + eh + Scale(6, dpi)};
+        s.hintTop = s.field.bottom + Scale(4, dpi);
+        h = (options.hint.empty() ? s.field.bottom : s.hintTop + Scale(18, dpi)) + Scale(8, dpi);
+    }
     s.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, RegisterPopupClass(L"WindowPilesRename", RenameProc),
                              L"이름 바꾸기", WS_POPUP, r.left, r.top, w, h, nullptr, nullptr, GetModuleHandleW(nullptr),
                              nullptr);
@@ -90,13 +117,11 @@ bool InlineEdit(const RECT& r, const std::wstring& current, UINT dpi,
     DwmSetWindowAttribute(s.hwnd, 34 /*DWMWA_BORDER_COLOR*/, &focus, sizeof(focus));
 
     s.brush = CreateSolidBrush(theme::kBackground);
-    int px = Scale(options.label.empty() ? 14 : 13, dpi);
     HFONT font = CreateUiFont(px, options.bold);
-    int eh = MeasureUiText(L"가Ag", px, options.bold).cy + Scale(2, dpi);
-    int top = options.label.empty() ? 0 : Scale(22, dpi);  // under the label
-    s.edit = CreateWindowExW(0, L"EDIT", current.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, Scale(10, dpi),
-                             top + (h - top - eh) / 2, w - Scale(20, dpi), eh, s.hwnd, nullptr, GetModuleHandleW(nullptr),
-                             nullptr);
+    int ex = options.label.empty() ? Scale(10, dpi) : Scale(16, dpi);
+    s.edit = CreateWindowExW(0, L"EDIT", current.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, ex,
+                             options.label.empty() ? (h - eh) / 2 : editTop, w - 2 * ex, eh, s.hwnd, nullptr,
+                             GetModuleHandleW(nullptr), nullptr);
     SendMessageW(s.edit, WM_SETFONT, (WPARAM)font, FALSE);
     SendMessageW(s.edit, EM_SETLIMITTEXT, options.maxLength, 0);
     SendMessageW(s.edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);

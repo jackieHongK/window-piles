@@ -160,8 +160,8 @@ void GuideWindow::Layout() {
         s_.browserLinks > 0 ? L"Sideck 확장 연결됨 · 접을 때 안 보는 탭의 메모리를 비워요"
                             : L"크롬에 Sideck 확장(함께 든 extension 폴더)을 설치하면 동작해요",
         S(kToggleW), false);
-    row(kHitContext, L"작업 맥락 기록", L"쓴 창의 제목·주소를 이 PC에만 남겨요 · 다시 펼치면 '이어서 하기'", S(kToggleW), false);
-    row(kHitAskNext, L"접을 때 다음 할 일 묻기", L"10분 넘게 일한 더미를 접으면 한 줄 · Esc로 건너뛰기", S(kToggleW), false);
+    row(kHitContext, L"작업 맥락 기록", L"쓴 창의 제목·주소를 이 PC에만 남겨요 · 다시 펼치면 멈춘 곳 알림", S(kToggleW), false);
+    row(kHitAskNext, L"접을 때 이어서 할 일 묻기", L"10분 넘게 일한 더미를 접으면 한 줄 · Esc로 건너뛰기", S(kToggleW), false);
     row(kHitTheme, L"화면 테마", L"'시스템'은 Windows 앱 모드를 따라가요", 3 * S(kSideW) + 2 * S(2), false);
     for (int i = 0; i < 3; ++i) {
         int x = rows_.back().control.left + i * (S(kSideW) + S(2));

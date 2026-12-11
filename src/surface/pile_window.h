@@ -57,7 +57,7 @@ public:
     RECT ScreenRect() const;  // whole window (incl. shadow margin)
     RECT CardRect() const;    // the card itself, screen px
     RECT RenameRect() const;  // where the quick-rename input goes (title area), screen px
-    RECT NextEditRect(UINT dpi) const;  // where the "다음에 할 일" input goes (under the title), screen px
+    RECT NextEditRect(UINT dpi) const;  // where the "이어서 할 일" input goes (under the title), screen px
     HWND hwnd() const { return hwnd_; }
 
     static SIZE WindowSize(UINT dpi);  // size with previews and no missing-window list

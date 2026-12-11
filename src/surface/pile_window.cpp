@@ -114,8 +114,14 @@ RECT PileWindow::RenameRect() const {
 
 RECT PileWindow::NextEditRect(UINT dpi) const {
     RECT card = CardRect();
+    // Over the card from just under its title, at least wide enough for the example under the input; kept on
+    // the card's display.
     int top = card.top + Scale(kHeaderH, dpi) - Scale(2, dpi);
-    return {card.left + Scale(6, dpi), top, card.right - Scale(6, dpi), top + Scale(52, dpi)};
+    int w = std::max<int>(card.right - card.left - Scale(12, dpi), Scale(380, dpi));
+    int x = (card.left + card.right - w) / 2;
+    RECT work = WorkAreaForPoint({card.left, card.top});
+    x = std::clamp<int>(x, work.left + Scale(8, dpi), std::max<int>(work.left + Scale(8, dpi), work.right - w - Scale(8, dpi)));
+    return {x, top, x + w, top + Scale(92, dpi)};
 }
 
 int PileWindow::ContextAt(POINT client) const {
@@ -276,7 +282,7 @@ void PileWindow::Render() {
         nextRect_ = {x - S(4), row.top + S(2), row.right, row.bottom - S(2)};
         if (hoverContext_ == 2) c.FillRoundRect(nextRect_, S(kRadiusSm), kMuted);
         bool has = !pile_.ctx.next.empty();
-        std::wstring text = has ? L"다음: " + pile_.ctx.next : L"다음 작업 적기";
+        std::wstring text = has ? L"이어서: " + pile_.ctx.next : L"이어서 할 일 적기";
         c.Text(text, {x + S(2), row.top, row.right - S(4), row.bottom}, has ? kSubtleFg : kMutedFg, S(kTextSm), false,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         y += S(kContextH);

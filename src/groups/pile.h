@@ -61,8 +61,8 @@ enum class PileStatus : int { None = 0, Working, Waiting, Paused, Done };
 
 struct PileContext {
     PileStatus status = PileStatus::None;  // as the user set it; None: worked out (StatusOf)
-    std::wstring next;                     // 다음 작업
-    std::wstring done;                     // 지난 작업: the note at the last checkpoint
+    std::wstring next;                     // 이어서 할 일
+    std::wstring done;                     // 전에 적은 것: the 이어서 할 일 before the last one
     uint64_t at = 0;                       // last checkpoint (folded after being worked on), FILETIME UTC
     std::wstring lastApp, lastTitle;       // the window used last before that checkpoint
     bool Empty() const { return status == PileStatus::None && next.empty() && done.empty() && !at; }
