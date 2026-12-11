@@ -21,6 +21,8 @@ struct AppSettings {
     bool interrupt = true;   // the 끼어들기 key (Win+Alt+Space) puts what is on the desk away
     bool browserSleep = true;  // folded browser windows' other tabs are discarded (needs the browser extension)
     int browserLinks = 0;      // browser profiles linked through the extension now (read only)
+    bool contextLog = true;    // the work-context journal and "이어서 하기" (activity/context_journal.h)
+    bool askNext = true;       // folding a pile after 10+ minutes of work asks for the next step
     int theme = 0;           // 0 as Windows (app mode), 1 light, 2 dark
     bool organizer = true;   // the edge organizer is on
     bool right = true;       // ... on the right edge

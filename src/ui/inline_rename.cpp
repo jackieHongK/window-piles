@@ -13,20 +13,20 @@ namespace wp {
 
 namespace {
 
-constexpr int kMaxName = 40;
-
 struct RenameState {
     HWND hwnd = nullptr, edit = nullptr;
     HBRUSH brush = nullptr;
     std::function<void(const std::wstring&)> preview;
+    std::wstring label;
+    UINT dpi = 96;
     bool done = false, saved = false;
 };
 
 RenameState* g_rn = nullptr;
 
 std::wstring Text(HWND edit) {
-    wchar_t buf[kMaxName + 1] = {};
-    GetWindowTextW(edit, buf, kMaxName + 1);
+    std::wstring buf(GetWindowTextLengthW(edit) + 1, L'\0');
+    buf.resize(GetWindowTextW(edit, buf.data(), (int)buf.size()));
     return buf;
 }
 
@@ -44,6 +44,9 @@ LRESULT CALLBACK RenameProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             Canvas c(rc.right, rc.bottom);
             c.FillRoundRect(rc, 0, theme::kBackground);
             if (!HasDwmRoundedCorners()) c.StrokeRoundRect(rc, 0, 1, theme::kForeground);
+            if (!s->label.empty())
+                c.Text(s->label, {Scale(10, s->dpi), Scale(6, s->dpi), rc.right - Scale(10, s->dpi), Scale(22, s->dpi)},
+                       theme::kMutedFg, Scale(11, s->dpi), true, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             c.Blit(dc);
             EndPaint(h, &ps);
             return 0;
@@ -66,9 +69,17 @@ LRESULT CALLBACK RenameProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
 bool InlineRename(const RECT& r, const std::wstring& current, UINT dpi,
                   const std::function<void(const std::wstring&)>& preview, std::wstring& out) {
+    return InlineEdit(r, current, dpi, preview, out, {});
+}
+
+bool InlineEdit(const RECT& r, const std::wstring& current, UINT dpi,
+                const std::function<void(const std::wstring&)>& preview, std::wstring& out,
+                const InlineEditOptions& options) {
     if (g_rn) return false;
     RenameState s;
     s.preview = preview;
+    s.label = options.label;
+    s.dpi = dpi;
     g_rn = &s;
     int w = r.right - r.left, h = r.bottom - r.top;
     s.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, RegisterPopupClass(L"WindowPilesRename", RenameProc),
@@ -79,12 +90,15 @@ bool InlineRename(const RECT& r, const std::wstring& current, UINT dpi,
     DwmSetWindowAttribute(s.hwnd, 34 /*DWMWA_BORDER_COLOR*/, &focus, sizeof(focus));
 
     s.brush = CreateSolidBrush(theme::kBackground);
-    HFONT font = CreateUiFont(Scale(14, dpi), true);
-    int eh = MeasureUiText(L"가Ag", Scale(14, dpi), true).cy + Scale(2, dpi);
+    int px = Scale(options.label.empty() ? 14 : 13, dpi);
+    HFONT font = CreateUiFont(px, options.bold);
+    int eh = MeasureUiText(L"가Ag", px, options.bold).cy + Scale(2, dpi);
+    int top = options.label.empty() ? 0 : Scale(22, dpi);  // under the label
     s.edit = CreateWindowExW(0, L"EDIT", current.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, Scale(10, dpi),
-                             (h - eh) / 2, w - Scale(20, dpi), eh, s.hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+                             top + (h - top - eh) / 2, w - Scale(20, dpi), eh, s.hwnd, nullptr, GetModuleHandleW(nullptr),
+                             nullptr);
     SendMessageW(s.edit, WM_SETFONT, (WPARAM)font, FALSE);
-    SendMessageW(s.edit, EM_SETLIMITTEXT, kMaxName, 0);
+    SendMessageW(s.edit, EM_SETLIMITTEXT, options.maxLength, 0);
     SendMessageW(s.edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
     SendMessageW(s.edit, EM_SETSEL, 0, -1);
 

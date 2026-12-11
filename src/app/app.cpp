@@ -9,12 +9,14 @@
 #include <map>
 
 #include "activity/activity_log.h"
+#include "activity/context_journal.h"
 #include "app/browser_protocol.h"
 #include "app/relaunch.h"
 #include "app/app_icon.h"
 #include "common/displays.h"
 #include "common/json.h"
 #include "common/win_util.h"
+#include "groups/pile_context.h"
 #include "groups/pile_store.h"
 #include "recovery/journal.h"
 #include "groups/unread.h"
@@ -25,6 +27,7 @@
 #include "ui/pile_editor.h"
 #include "ui/close_confirm.h"
 #include "ui/undo_toast.h"
+#include "ui/resume_card.h"
 #include "ui/theme.h"
 
 namespace wp {
@@ -58,6 +61,8 @@ constexpr UINT_PTR kTimerFullscreen = 13;        // ... looked at a moment later
 constexpr UINT_PTR kTimerCloseAll = 14;          // 창 모두 닫기: the windows are out, ask them to close
 constexpr UINT_PTR kTimerCloseCheck = 15;        // ... and later, which are still open
 constexpr UINT_PTR kTimerBrowserTab = 16;        // a link's tab, looked at again once its window is known
+constexpr UINT WM_APP_FOREGROUND = WM_APP + 23;  // the window in front changed (work context)
+constexpr UINT WM_APP_ASK_NEXT = WM_APP + 24;    // a pile was folded after real work: ask for the next step
 constexpr UINT WM_APP_CAPTURED = WM_APP + 22;    // a fold's previews are in (SnapshotEngine::CaptureAsync)
 // How long after start-up windows reopened by their apps are put back into their piles.
 constexpr double kReclaimWindowMs = 15 * 60 * 1000;
@@ -85,6 +90,9 @@ enum MenuId : UINT {
     kMenuHideUi,
     kMenuInterrupt,
     kMenuCloseAll,
+    kMenuNext,
+    kMenuStatus,
+    kMenuStatusAuto = 200,  // + PileStatus
 };
 
 std::wstring FileName(const std::wstring& path) {
@@ -310,6 +318,8 @@ App::~App() {
         SHAppBarMessage(ABM_REMOVE, &abd);
     }
     CloseUndoToast();
+    CloseResumeCard();
+    EndFocusSpan();
     drag_.reset();
     marks_.reset();
     frame_.reset();
@@ -359,6 +369,8 @@ int App::Run() {
             s.marks = marks_ != nullptr;
             s.rest = restApps_;
             s.browserSleep = browserSleep_;
+            s.contextLog = context::Enabled();
+            s.askNext = askNext_;
             s.browserLinks = (int)links_.size();
             s.interrupt = !FlagExists(L"interrupt.off");
             s.theme = FlagExists(L"theme.dark") ? 2 : FlagExists(L"theme.light") ? 1 : 0;
@@ -385,6 +397,14 @@ int App::Run() {
                 restApps_ = s.rest;
                 SetFlag(L"rest.off", !s.rest);
                 UpdateBackground();
+            }
+            if (s.contextLog != context::Enabled()) {
+                if (!s.contextLog) EndFocusSpan();
+                context::SetEnabled(s.contextLog);
+            }
+            if (s.askNext != askNext_) {
+                askNext_ = s.askNext;
+                SetFlag(L"asknext.off", !s.askNext);
             }
             if (s.browserSleep != browserSleep_) {
                 browserSleep_ = s.browserSleep;
@@ -425,6 +445,8 @@ int App::Run() {
         });
 
     browserSleep_ = !FlagExists(L"browser.nosleep");
+    askNext_ = !FlagExists(L"asknext.off");
+    context::Prune();
     RegisterBrowserHost();
 
     // Start with Windows unless the user turned it off; refresh the path (the exe may have moved
@@ -501,6 +523,7 @@ int App::RestoreSavedPiles() {
         p->pos = sp.pos;
         p->missing = sp.missing;
         p->files = sp.files;
+        p->ctx = sp.ctx;
         for (const SavedMember& sm : sp.members) {
             JournalEntry e;
             e.hwnd = sm.hwnd;
@@ -604,6 +627,7 @@ void App::PersistNow(bool background) {
         sp.folded = p->folded;
         sp.missing = p->missing;
         sp.files = p->files;
+        sp.ctx = p->ctx;
         for (auto& m : p->members) {
             SavedMember sm;
             sm.hwnd = (uint64_t)(uintptr_t)m.hwnd;
@@ -787,7 +811,7 @@ void App::OnDragDrop(HWND hwnd, const WINDOWPLACEMENT& before, POINT cursor, Dro
 
 void App::OnPileClick(Pile& pile) {
     if (!pile.folded && !pile.members.empty()) {
-        Fold(pile);
+        Fold(pile, true);
         return;
     }
     int id = pile.id;
@@ -1097,6 +1121,11 @@ void App::OnPileMenu(Pile& pile, POINT pt) {
     std::vector<MenuItem> items;
     if (!pile.members.empty()) items.push_back({kMenuToggle, pile.folded ? L"펼치기" : L"접기", L"클릭"});
     items.push_back({kMenuStyle, L"이름·색 바꾸기…"});
+    items.push_back({kMenuNext, pile.ctx.next.empty() ? L"다음 작업 적기…" : L"다음 작업 고치기…"});
+    {
+        const wchar_t* st = StatusLabel(StatusOf(pile));
+        items.push_back({kMenuStatus, L"상태 바꾸기…", *st ? st : L"없음"});
+    }
     if (organizer_) {
         bool full = !pile.docked && organizer_->Full();
         items.push_back({kMenuDock, pile.docked ? L"Sideck에서 빼기" : L"Sideck에 꽂기",
@@ -1123,6 +1152,12 @@ void App::OnPileMenu(Pile& pile, POINT pt) {
             break;
         case kMenuStyle:
             if (p) EditStyle(*p, pt);
+            break;
+        case kMenuNext:
+            if (p) OnPileNextClick(*p);
+            break;
+        case kMenuStatus:
+            if (p) OnPileStatusClick(*p, pt);
             break;
         case kMenuDissolve:
             if (p) {
@@ -1298,7 +1333,7 @@ void App::Interrupt() {
             AddMember(*active, h, wp);
         }
         Log("interrupt: pile %d folded with %zu more windows", id, desk.size());
-        Fold(*active);
+        Fold(*active, false, "interrupt");
         interruptedPile_ = id;
         UpdateAway();
         if (Pile* p = FindPile(id); p && !interruptTold_) {
@@ -1559,7 +1594,13 @@ void App::FinishHide(SnapshotEngine::Done* result) {
     }
 }
 
-void App::Fold(Pile& pile) {
+void App::Fold(Pile& pile, bool ask, const char* why) {
+    // Worked on (open as the pile being worked on, for a minute or more): a checkpoint, maybe a question.
+    double minutes = pile.active && pile.activeSince > 0 ? (NowMs() - pile.activeSince) / 60000 : 0;
+    if (minutes >= 1) Checkpoint(pile, why);
+    pile.activeSince = 0;
+    if (ask && minutes >= 10 && askNext_ && context::Enabled() && !quitting_)
+        PostMessageW(main_, WM_APP_ASK_NEXT, (WPARAM)pile.id, 0);
     // Windows still expected from apps this pile opened are not part of it any more once it's put away.
     for (auto it = launchJoin_.begin(); it != launchJoin_.end();)
         it = it->second == pile.id ? launchJoin_.erase(it) : std::next(it);
@@ -1574,6 +1615,12 @@ void App::Activate(Pile& pile) {
     // One pile is "being worked on" at a time: switching tasks puts the previous one away.
     if (Pile* current = ActivePile(); current && current->id != id) Fold(*current);
     if (Pile* p = FindPile(id)) Expand(*p, true);
+    if (Pile* p = FindPile(id); p && p->active) {
+        p->activeSince = NowMs();
+        context::AppendEvent(id, "open");
+        ShowResume(*p);
+        Refresh(*p);  // its status chip: 진행 중
+    }
 }
 
 void App::Expand(Pile& pile, bool makeActive) {
@@ -1757,6 +1804,7 @@ App::PileShape App::ShapeOf(const Pile& pile) const {
     s.pos = pile.pos;
     s.missing = pile.missing;
     s.files = pile.files;
+    s.ctx = pile.ctx;
     return s;
 }
 
@@ -1772,6 +1820,7 @@ Pile& App::Recreate(const PileShape& s) {
     p->pos = s.pos;
     p->missing = s.missing;
     p->files = s.files;
+    p->ctx = s.ctx;
     p->view = std::make_unique<PileWindow>(*p, *this);
     piles_.push_back(std::move(p));
     return *piles_.back();
@@ -2102,6 +2151,7 @@ void CALLBACK App::OnObjectEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idO
     if (!instance_ || idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !hwnd) return;
     if (event == EVENT_SYSTEM_FOREGROUND) {
         PostMessageW(instance_->main_, WM_APP_FULLSCREEN, 0, 0);
+        PostMessageW(instance_->main_, WM_APP_FOREGROUND, (WPARAM)hwnd, 0);
         DWORD pid = 0;
         GetWindowThreadProcessId(hwnd, &pid);
         if (instance_->background_.Has(pid)) PostMessageW(instance_->main_, WM_APP_BACKGROUND, 0, 0);
@@ -2668,6 +2718,8 @@ LRESULT App::HandleMain(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_APP_FULLSCREEN: SetTimer(main_, kTimerFullscreen, 150, nullptr); return 0;
         case WM_APP_CAPTURED: FinishHide((SnapshotEngine::Done*)lp); return 0;
+        case WM_APP_FOREGROUND: OnForeground((HWND)wp); return 0;
+        case WM_APP_ASK_NEXT: AskNext((int)wp); return 0;
         case WM_COPYDATA: {  // the browser extension, through WindowPilesHost.exe (app/browser_protocol.h)
             auto* cds = (const COPYDATASTRUCT*)lp;
             if (!cds || (cds->dwData & browser::kTagMask) != browser::kTag) return FALSE;
@@ -2790,6 +2842,154 @@ LRESULT App::HandleMain(UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(main_, msg, wp, lp);
 }
 
+// ---- Work context (docs/Context_Plan_v1.md A1-A4) ----
+
+void App::OnForeground(HWND hwnd) {
+    if (hwnd) hwnd = GetAncestor(hwnd, GA_ROOT);
+    if (hwnd == focusWnd_) return;
+    EndFocusSpan();
+    focusWnd_ = nullptr;
+    focusPile_ = 0;
+    focusFree_ = false;
+    if (!hwnd || !IsWindowVisible(hwnd)) return;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == GetCurrentProcessId()) return;  // our cards, menus and notes are not work
+    Pile* own = PileOf(hwnd);
+    if (own && own->active) own->lastFocus = hwnd;
+    Pile* p = own ? own : ActivePile();
+    if (!p) return;  // no pile being worked on, and a window of none: nothing to file it under
+    focusWnd_ = hwnd;
+    focusPile_ = p->id;
+    focusFree_ = own == nullptr;
+    focusSince_ = NowMs();
+}
+
+void App::EndFocusSpan() {
+    double now = NowMs();
+    if (focusWnd_ && focusPile_ && IsWindow(focusWnd_) && context::Enabled()) {
+        int sec = (int)((now - focusSince_) / 1000);
+        if (sec >= 3) {  // a glance on the way to another window doesn't count
+            context::Focus f;
+            f.sec = sec;
+            f.free = focusFree_;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(focusWnd_, &pid);
+            f.app = Lower(FileName(ProcessExePath(pid)));
+            f.title = WindowTitle(focusWnd_);
+            if (auto it = browserWins_.find(focusWnd_); it != browserWins_.end())
+                if (auto lk = links_.find(it->second.host); lk != links_.end())
+                    for (const BrowserWin& w : lk->second.windows)
+                        if (w.id == it->second.win) f.url = w.url;
+            context::AppendFocus(focusPile_, f);
+        }
+    }
+    focusSince_ = now;
+}
+
+void App::Checkpoint(Pile& pile, const char* why) {
+    EndFocusSpan();  // the last stretch belongs to this work
+    // The window used last: the one followed while it was open, else the front-most of its windows.
+    const Member* last = pile.lastFocus ? pile.Find(pile.lastFocus) : nullptr;
+    if (!last) {
+        auto front = pile.FrontToBack(1);
+        if (!front.empty()) last = front[0];
+    }
+    if (last) {
+        pile.ctx.lastTitle = IsWindow(last->hwnd) ? WindowTitle(last->hwnd) : last->title;
+        pile.ctx.lastApp = FriendlyAppName(FileName(last->exePath));
+    }
+    pile.ctx.at = NowFileTime();
+    pile.lastFocus = nullptr;
+    context::AppendEvent(pile.id, why, pile.ctx.lastTitle);
+    PersistSoon();
+}
+
+void App::AskNext(int pileId) {
+    Pile* p = FindPile(pileId);
+    if (!p || !p->folded || p->active || quitting_) return;
+    OnPileNextClick(*p);
+}
+
+void App::EditNext(Pile& pile, const RECT& at) {
+    int id = pile.id;
+    InlineEditOptions o;
+    o.maxLength = 120;
+    o.label = L"'" + pile.name + L"' 다음에 할 일 · Enter 저장 · Esc 건너뛰기";
+    o.bold = false;
+    std::wstring out;
+    bool saved = InlineEdit(at, pile.ctx.next, DpiForPoint({at.left, at.top}), nullptr, out, o);
+    Pile* p = FindPile(id);
+    if (!p || !saved || out == p->ctx.next) return;
+    // What was next is now what was done last (the note before this one), unless it was only cleared.
+    if (!p->ctx.next.empty() && !out.empty()) p->ctx.done = p->ctx.next;
+    p->ctx.next = out;
+    context::AppendEvent(id, "note", out);
+    Refresh(*p);
+    if (organizer_) organizer_->Refresh();
+    PersistSoon();
+}
+
+void App::OnPileNextClick(Pile& pile) {
+    UINT dpi = DpiForPoint(pile.pos);
+    if (!pile.docked && pile.view->visible()) {
+        EditNext(pile, pile.view->NextEditRect(dpi));
+        return;
+    }
+    // No card on the desktop (kept in the edge panel, or open): at the top of the display under the pointer.
+    POINT pt;
+    GetCursorPos(&pt);
+    RECT work = WorkAreaForPoint(pt);
+    dpi = DpiForPoint(pt);
+    int w = Scale(380, dpi), x = (work.left + work.right - w) / 2, y = work.top + Scale(64, dpi);
+    EditNext(pile, {x, y, x + w, y + Scale(52, dpi)});
+}
+
+void App::OnPileStatusClick(Pile& pile, POINT pt) {
+    PileStatus now = pile.ctx.status;
+    std::vector<MenuItem> items;
+    items.push_back({kMenuStatusAuto, L"자동", now == PileStatus::None ? L"✓" : L"펼치면 진행 중"});
+    for (PileStatus s : {PileStatus::Working, PileStatus::Waiting, PileStatus::Paused, PileStatus::Done})
+        items.push_back({kMenuStatusAuto + (UINT)s, StatusLabel(s), now == s ? L"✓" : L""});
+    int id = pile.id;
+    UINT chosen = ShowMenu(items, pt);
+    Pile* p = FindPile(id);
+    if (!p || chosen < kMenuStatusAuto || chosen > kMenuStatusAuto + (UINT)PileStatus::Done) return;
+    PileStatus s = (PileStatus)(chosen - kMenuStatusAuto);
+    if (s == p->ctx.status) return;
+    p->ctx.status = s;
+    context::AppendEvent(id, "status", *StatusLabel(s) ? StatusLabel(s) : L"자동");
+    Refresh(*p);
+    if (organizer_) organizer_->Refresh();
+    PersistSoon();
+}
+
+void App::ShowResume(Pile& pile) {
+    // Only after a real break (30 minutes or more), and only with something to say.
+    const PileContext& c = pile.ctx;
+    if (!context::Enabled() || !c.at || HoursSince(c.at) < 0.5) return;
+    if (c.done.empty() && c.next.empty() && c.lastTitle.empty()) return;
+    ResumeSpec s;
+    s.pileName = pile.name;
+    s.color = pile.color;
+    s.when = WhenText(c.at);
+    s.done = c.done;
+    s.next = c.next;
+    s.lastApp = c.lastApp;
+    s.lastTitle = c.lastTitle;
+    // On the display of its front window (where the work comes back).
+    POINT at = pile.pos;
+    auto front = pile.FrontToBack(1);
+    if (!front.empty()) {
+        const RECT& r = front[0]->placement.rcNormalPosition;
+        if (r.right > r.left) at = {(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+    }
+    int id = pile.id;
+    ShowResumeCard(s, at, [this, id](const RECT& r) {
+        if (Pile* p = FindPile(id)) EditNext(*p, r);
+    });
+}
+
 // ---- Browser link (app/browser_protocol.h, extension/) ----
 
 void App::RegisterBrowserHost() {
@@ -2860,6 +3060,7 @@ void App::OnBrowserMessage(HWND host, BrowserLink& link, const json::Value& msg)
                 BrowserWin bw;
                 if (auto* x = w.Get("id")) bw.id = (int)x->Int();
                 if (auto* x = w.Get("title")) bw.title = x->WStr();
+                if (auto* x = w.Get("url")) bw.url = x->WStr();
                 if (auto* x = w.Get("tabs"))
                     for (const json::Value& u : x->arr) bw.tabs.push_back(u.WStr());
                 link.windows.push_back(std::move(bw));

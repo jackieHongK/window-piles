@@ -56,6 +56,7 @@ async function windowsNow() {
         id: w.id,
         focused: !!w.focused,
         title: (active && active.title) || "",
+        url: (active && (active.url || active.pendingUrl)) || "",
         tabs: tabs
           .map((t) => t.url || t.pendingUrl || "")
           .filter((u) => /^(https?|file):/i.test(u))

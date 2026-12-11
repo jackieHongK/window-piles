@@ -54,6 +54,20 @@ struct MissingWindow {
     std::vector<std::wstring> tabs;  // a browser window's tab addresses (Member::tabs)
 };
 
+// Where the work in a pile stands (docs/Context_Plan_v1.md, A1-A3): what it is waiting on, what to do next and
+// what was done last, so coming back to it costs less than remembering. Written by the user (or, later, by an
+// AI connection); the card, the pile menu and the "이어서 하기" note show it.
+enum class PileStatus : int { None = 0, Working, Waiting, Paused, Done };
+
+struct PileContext {
+    PileStatus status = PileStatus::None;  // as the user set it; None: worked out (StatusOf)
+    std::wstring next;                     // 다음 작업
+    std::wstring done;                     // 지난 작업: the note at the last checkpoint
+    uint64_t at = 0;                       // last checkpoint (folded after being worked on), FILETIME UTC
+    std::wstring lastApp, lastTitle;       // the window used last before that checkpoint
+    bool Empty() const { return status == PileStatus::None && next.empty() && done.empty() && !at; }
+};
+
 struct Pile {
     int id = 0;
     std::wstring name;
@@ -68,6 +82,9 @@ struct Pile {
     std::vector<MissingWindow> missing;
     std::vector<std::wstring> files;  // files and folders kept with the pile (paths): opened when it opens
     std::unique_ptr<PileWindow> view;
+    PileContext ctx;
+    HWND lastFocus = nullptr;  // its window used last while it was being worked on (not saved)
+    double activeSince = 0;    // NowMs() when it was opened to work on (not saved)
 
     int HiddenCount() const {
         int n = 0;

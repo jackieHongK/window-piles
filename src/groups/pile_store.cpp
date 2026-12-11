@@ -28,6 +28,29 @@ std::vector<std::wstring> ReadTabs(const json::Value& v) {
     return tabs;
 }
 
+std::string WriteContext(const PileContext& c) {
+    if (c.Empty()) return {};
+    return ",\"ctx\":{\"status\":" + std::to_string((int)c.status) + ",\"next\":" + json::Quote(c.next) +
+           ",\"done\":" + json::Quote(c.done) + ",\"at\":\"" + std::to_string(c.at) + "\",\"lastApp\":" +
+           json::Quote(c.lastApp) + ",\"lastTitle\":" + json::Quote(c.lastTitle) + "}";
+}
+
+PileContext ReadContext(const json::Value& pv) {
+    PileContext c;
+    const json::Value* v = pv.Get("ctx");  // absent before v0.6 and for piles with nothing to say
+    if (!v) return c;
+    if (auto* x = v->Get("status")) {
+        long long s = x->Int();
+        if (s >= 0 && s <= (long long)PileStatus::Done) c.status = (PileStatus)s;
+    }
+    if (auto* x = v->Get("next")) c.next = x->WStr();
+    if (auto* x = v->Get("done")) c.done = x->WStr();
+    if (auto* x = v->Get("at")) c.at = x->U64();
+    if (auto* x = v->Get("lastApp")) c.lastApp = x->WStr();
+    if (auto* x = v->Get("lastTitle")) c.lastTitle = x->WStr();
+    return c;
+}
+
 std::string WriteMissing(const MissingWindow& m) {
     return "{\"exe\":" + json::Quote(m.exePath) + ",\"app\":" + json::Quote(m.appName) +
            ",\"title\":" + json::Quote(m.title) + ",\"launch\":" + json::Quote(m.launch) +
@@ -109,7 +132,7 @@ bool SavePileState(const std::vector<SavedPile>& piles, bool background) {
         for (size_t k = 0; k < p.missing.size(); ++k) s += (k ? "," : "") + WriteMissing(p.missing[k]);
         s += "],\"files\":[";
         for (size_t k = 0; k < p.files.size(); ++k) s += (k ? "," : "") + json::Quote(p.files[k]);
-        s += "]}";
+        s += "]" + WriteContext(p.ctx) + "}";
     }
     s += "]}";
 
@@ -195,6 +218,7 @@ bool LoadPileState(std::vector<SavedPile>& piles) {
             for (const auto& mv : ms->arr) p.missing.push_back(ReadMissing(mv));
         if (auto* fs = pv.Get("files"))
             for (const auto& fv : fs->arr) p.files.push_back(fv.WStr());
+        p.ctx = ReadContext(pv);
         piles.push_back(std::move(p));
     }
     return true;

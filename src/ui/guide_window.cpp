@@ -48,6 +48,8 @@ enum Hit {
     kHitRest,
     kHitInterrupt,
     kHitBrowserSleep,
+    kHitContext,
+    kHitAskNext,
     kHitSide = 30,  // + 0 left, 1 right
     kHitFolder = 40,
     kHitIdentify = 49,
@@ -158,6 +160,8 @@ void GuideWindow::Layout() {
         s_.browserLinks > 0 ? L"Sideck 확장 연결됨 · 접을 때 안 보는 탭의 메모리를 비워요"
                             : L"크롬에 Sideck 확장(함께 든 extension 폴더)을 설치하면 동작해요",
         S(kToggleW), false);
+    row(kHitContext, L"작업 맥락 기록", L"쓴 창의 제목·주소를 이 PC에만 남겨요 · 다시 펼치면 '이어서 하기'", S(kToggleW), false);
+    row(kHitAskNext, L"접을 때 다음 할 일 묻기", L"10분 넘게 일한 더미를 접으면 한 줄 · Esc로 건너뛰기", S(kToggleW), false);
     row(kHitTheme, L"화면 테마", L"'시스템'은 Windows 앱 모드를 따라가요", 3 * S(kSideW) + 2 * S(2), false);
     for (int i = 0; i < 3; ++i) {
         int x = rows_.back().control.left + i * (S(kSideW) + S(2));
@@ -278,9 +282,9 @@ void GuideWindow::Paint(HDC dc) {
                 c.Text(r.note, {lr.left, lr.bottom, lr.right, lr.bottom + S(18)}, kMutedFg, S(12), false,
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             if (r.hit == kHitAutostart || r.hit == kHitShown || r.hit == kHitMarks || r.hit == kHitRest || r.hit == kHitInterrupt || r.hit == kHitBullets || r.hit == kHitOrganizer ||
-                r.hit == kHitSlide || r.hit == kHitBrowserSleep) {
+                r.hit == kHitSlide || r.hit == kHitBrowserSleep || r.hit == kHitContext || r.hit == kHitAskNext) {
                 bool on = r.hit == kHitAutostart ? s_.autostart : r.hit == kHitShown ? s_.shown
-                          : r.hit == kHitMarks ? s_.marks : r.hit == kHitRest ? s_.rest : r.hit == kHitBrowserSleep ? s_.browserSleep : r.hit == kHitInterrupt ? s_.interrupt : r.hit == kHitBullets ? s_.roundBullets : r.hit == kHitOrganizer ? s_.organizer : s_.slide;
+                          : r.hit == kHitMarks ? s_.marks : r.hit == kHitRest ? s_.rest : r.hit == kHitBrowserSleep ? s_.browserSleep : r.hit == kHitContext ? s_.contextLog : r.hit == kHitAskNext ? s_.askNext : r.hit == kHitInterrupt ? s_.interrupt : r.hit == kHitBullets ? s_.roundBullets : r.hit == kHitOrganizer ? s_.organizer : s_.slide;
                 const RECT& t = r.control;
                 c.FillRoundRect(t, S(kToggleH / 2), on ? kPrimary : kBorderStrong);
                 int k = S(kToggleH - 4);
@@ -387,6 +391,8 @@ void GuideWindow::Click(int hit) {
         else if (hit == kHitMarks) next.marks = !next.marks;
         else if (hit == kHitRest) next.rest = !next.rest;
         else if (hit == kHitBrowserSleep) next.browserSleep = !next.browserSleep;
+        else if (hit == kHitContext) next.contextLog = !next.contextLog;
+        else if (hit == kHitAskNext) next.askNext = !next.askNext;
         else if (hit == kHitInterrupt) next.interrupt = !next.interrupt;
         else if (hit == kHitBullets) next.roundBullets = !next.roundBullets;
         else if (hit == kHitOrganizer) next.organizer = !next.organizer;

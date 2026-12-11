@@ -34,6 +34,7 @@ struct SavedPile {
     std::vector<SavedMember> members;
     std::vector<MissingWindow> missing;
     std::vector<std::wstring> files;
+    PileContext ctx;
 };
 
 std::wstring PileStatePath();

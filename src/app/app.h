@@ -63,6 +63,8 @@ public:
     void OnFileRemove(Pile& pile, int index) override;
     void OnPileRename(Pile& pile) override;
     void OnInterruptClick() override { Interrupt(); }
+    void OnPileStatusClick(Pile& pile, POINT pt) override;
+    void OnPileNextClick(Pile& pile) override;
 
     // DragHost
     bool CanPile(HWND hwnd) override;
@@ -88,7 +90,9 @@ private:
     void AddMember(Pile& pile, HWND hwnd, const WINDOWPLACEMENT& placement);  // as it is now; not hidden yet
     void RemovePile(Pile& pile);
     void HideMembers(Pile& pile, const std::vector<HWND>& hwnds, bool readPlacement, bool animate = true);
-    void Fold(Pile& pile);
+    // `ask`: the user folded it (not a switch or a restart): after real work on it, ask for the next step.
+    // `why`: the journal's word for it ("fold", "interrupt").
+    void Fold(Pile& pile, bool ask = false, const char* why = "fold");
     // A fold's previews are in (taken off the UI thread): its windows that are still put away go now.
     void FinishHide(SnapshotEngine::Done* result);
     struct PendingFold {
@@ -123,6 +127,7 @@ private:
         POINT pos{};
         std::vector<MissingWindow> missing;
         std::vector<std::wstring> files;
+        PileContext ctx;
     };
     PileShape ShapeOf(const Pile& pile) const;
     Pile& Recreate(const PileShape& shape);  // with no windows yet
@@ -188,6 +193,24 @@ private:
     void CheckBrowserStartup(const Pile& pile);
     void RememberLaunch(Member& m);  // how to bring its window back later (app/relaunch.h)
 
+    // Work context (docs/Context_Plan_v1.md A1-A4): where the work in each pile stands.
+    //  - The window in front is followed (the foreground hook, nothing polled): each stretch on one window goes
+    //    into the journal of its pile, or of the pile being worked on (activity/context_journal.h).
+    //  - Folding a pile that was worked on makes a checkpoint: when, and the window used last (PileContext).
+    //    After 10 minutes or more of work, folding it by hand asks for the next step (설정 to turn off).
+    //  - Opening a pile put away 30 minutes or more ago shows "이어서 하기" (ui/resume_card.h).
+    void OnForeground(HWND hwnd);
+    void EndFocusSpan();  // the stretch on the window in front so far, into the journal
+    HWND focusWnd_ = nullptr;
+    int focusPile_ = 0;
+    bool focusFree_ = false;  // in no pile: used while focusPile_ was being worked on
+    double focusSince_ = 0;
+    void Checkpoint(Pile& pile, const char* why);
+    void AskNext(int pileId);  // after a fold: "다음에 할 일" on its card
+    void EditNext(Pile& pile, const RECT& at);
+    void ShowResume(Pile& pile);
+    bool askNext_ = true;  // 설정: 접을 때 다음 할 일 묻기
+
     // Browser link (app/browser_protocol.h, extension/): the "Sideck for Chrome" extension, one connection per
     // browser profile, each relayed by a WindowPilesHost.exe. With it, Sideck knows which browser window is which
     // window of the extension, and:
@@ -200,6 +223,7 @@ private:
     struct BrowserWin {
         int id = 0;
         std::wstring title;  // its active tab's
+        std::wstring url;    // ... and its address
         std::vector<std::wstring> tabs;
     };
     struct BrowserLink {

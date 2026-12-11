@@ -6,6 +6,7 @@
 #include <string>
 
 #include "common/win_util.h"
+#include "groups/pile_context.h"
 #include "ui/theme.h"
 
 namespace wp {
@@ -24,7 +25,8 @@ constexpr int kStep = 10, kStepY = 6;  // overlap offset between stacked preview
 constexpr int kCardW = kPad * 2 + kThumbW + kStep * 2;
 constexpr int kThumbsH = kPadY * 2 + kThumbH + kStepY * 2;
 constexpr int kMissingTitleH = 26, kMissingRowH = 28, kMissingMoreH = 22, kMissingMaxRows = 4;
-constexpr int kFilesMaxRows = 3;  // a longer file list folds into "외 N개 더" so the card stays tidy
+constexpr int kFilesMaxRows = 3;
+constexpr int kContextH = 30;  // status chip + next step, under the title (when there is either)  // a longer file list folds into "외 N개 더" so the card stays tidy
 
 void RegisterOnce() {
     static bool done = false;
@@ -108,6 +110,18 @@ RECT PileWindow::ScreenRect() const { return {pile_.pos.x, pile_.pos.y, pile_.po
 RECT PileWindow::RenameRect() const {
     return {pile_.pos.x + renameRect_.left, pile_.pos.y + renameRect_.top, pile_.pos.x + renameRect_.right,
             pile_.pos.y + renameRect_.bottom};
+}
+
+RECT PileWindow::NextEditRect(UINT dpi) const {
+    RECT card = CardRect();
+    int top = card.top + Scale(kHeaderH, dpi) - Scale(2, dpi);
+    return {card.left + Scale(6, dpi), top, card.right - Scale(6, dpi), top + Scale(52, dpi)};
+}
+
+int PileWindow::ContextAt(POINT client) const {
+    if (PtInRect(&chipRect_, client)) return 1;
+    if (PtInRect(&nextRect_, client)) return 2;
+    return 0;
 }
 
 RECT PileWindow::CardRect() const {
@@ -198,7 +212,10 @@ void PileWindow::Render() {
     UINT dpi = DpiForPoint(pile_.pos);
     auto S = [dpi](int v) { return Scale(v, dpi); };
     bool hasMembers = !pile_.members.empty();
-    int cardH = kHeaderH + (hasMembers ? kThumbsH : 0) + FilesSectionH(pile_) + MissingSectionH(pile_);
+    PileStatus status = StatusOf(pile_);
+    bool context = status != PileStatus::None || !pile_.ctx.next.empty();
+    int cardH = kHeaderH + (context ? kContextH : 0) + (hasMembers ? kThumbsH : 0) + FilesSectionH(pile_) +
+                MissingSectionH(pile_);
     margin_ = S(kMargin);
     size_ = {S(kCardW) + 2 * margin_, S(cardH) + 2 * margin_};
     SnapToWorkArea(false);
@@ -240,6 +257,30 @@ void PileWindow::Render() {
     c.Text(pile_.name, nameR, kForeground, S(kTextMd), true, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     int y = header.bottom;
+    // Where the work stands: the status chip, then the next step (click: pick a status / write the next step).
+    chipRect_ = nextRect_ = {};
+    if (context) {
+        RECT row{card.left + S(8), y - S(2), card.right - S(8), y + S(kContextH) - S(4)};
+        int x = row.left + S(4);
+        if (status != PileStatus::None) {
+            COLORREF fg, bg;
+            StatusColors(status, fg, bg);
+            std::wstring label = StatusLabel(status);
+            SIZE ls = c.MeasureText(label, S(kTextXs), true);
+            chipRect_ = {x, row.top + S(4), x + ls.cx + S(14), row.bottom - S(4)};
+            c.FillRoundRect(chipRect_, (chipRect_.bottom - chipRect_.top) / 2, bg);
+            if (hoverContext_ == 1) c.StrokeRoundRect(chipRect_, (chipRect_.bottom - chipRect_.top) / 2, 1, fg);
+            c.Text(label, chipRect_, fg, S(kTextXs), true, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            x = chipRect_.right + S(6);
+        }
+        nextRect_ = {x - S(4), row.top + S(2), row.right, row.bottom - S(2)};
+        if (hoverContext_ == 2) c.FillRoundRect(nextRect_, S(kRadiusSm), kMuted);
+        bool has = !pile_.ctx.next.empty();
+        std::wstring text = has ? L"다음: " + pile_.ctx.next : L"다음 작업 적기";
+        c.Text(text, {x + S(2), row.top, row.right - S(4), row.bottom}, has ? kSubtleFg : kMutedFg, S(kTextSm), false,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        y += S(kContextH);
+    }
     if (hasMembers) {
         // Up to 3 windows that were in front when put away, the front-most in front (bottom-left).
         int n = (int)pile_.members.size();
@@ -440,6 +481,11 @@ LRESULT PileWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
                 hoverName_ = hn;
                 needRender = true;
             }
+            int hc = pressed_ ? 0 : ContextAt(client);
+            if (hc != hoverContext_) {
+                hoverContext_ = hc;
+                needRender = true;
+            }
             if (needRender && !dragging_) Render();
             if (!pressed_) return 0;
             POINT c;
@@ -460,6 +506,7 @@ LRESULT PileWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MOUSELEAVE:
             hover_ = false;
             hoverName_ = false;
+            hoverContext_ = 0;
             hoverMissing_ = -1;
             hoverFile_ = -1;
             Render();
@@ -499,6 +546,15 @@ LRESULT PileWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
                 hoverName_ = false;
                 Render();
                 host_.OnPileRename(pile_);
+                return 0;
+            }
+            if (int ctx = ContextAt(client)) {
+                hoverContext_ = 0;
+                Render();
+                POINT screen;
+                GetCursorPos(&screen);
+                if (ctx == 1) host_.OnPileStatusClick(pile_, screen);
+                else host_.OnPileNextClick(pile_);
                 return 0;
             }
             // A double click is two clicks: treat it as one toggle.

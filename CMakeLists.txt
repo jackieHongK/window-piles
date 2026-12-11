@@ -32,7 +32,9 @@ add_executable(WindowPiles WIN32
     src/recovery/journal.cpp
     src/groups/pile_store.cpp
     src/groups/unread.cpp
+    src/groups/pile_context.cpp
     src/activity/activity_log.cpp
+    src/activity/context_journal.cpp
     src/preview/snapshot.cpp
     src/surface/pile_window.cpp
     src/surface/organizer.cpp
@@ -52,6 +54,7 @@ add_executable(WindowPiles WIN32
     src/ui/pile_editor.cpp
     src/ui/close_confirm.cpp
     src/ui/undo_toast.cpp
+    src/ui/resume_card.cpp
     src/ui/inline_rename.cpp
     src/ui/stats_window.cpp
     src/ui/work_frame.cpp

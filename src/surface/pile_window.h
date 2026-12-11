@@ -29,6 +29,9 @@ public:
     virtual void OnFileRemove(Pile& pile, int index) = 0;
     // The title text / pencil on the title bar was clicked: quick rename.
     virtual void OnPileRename(Pile& pile) = 0;
+    // The card's context row (docs/Context_Plan_v1.md A1): its status chip (pick a status) or the next step (write it).
+    virtual void OnPileStatusClick(Pile&, POINT) {}
+    virtual void OnPileNextClick(Pile&) {}
     // The open pile's top tab: "잠깐 딴 일" (or, while away from a pile, "돌아가기").
     virtual void OnInterruptClick() {}
 };
@@ -54,6 +57,7 @@ public:
     RECT ScreenRect() const;  // whole window (incl. shadow margin)
     RECT CardRect() const;    // the card itself, screen px
     RECT RenameRect() const;  // where the quick-rename input goes (title area), screen px
+    RECT NextEditRect(UINT dpi) const;  // where the "다음에 할 일" input goes (under the title), screen px
     HWND hwnd() const { return hwnd_; }
 
     static SIZE WindowSize(UINT dpi);  // size with previews and no missing-window list
@@ -86,6 +90,9 @@ private:
     RECT pencilRect_{};  // client
     RECT renameRect_{};  // client: input area for quick rename
     bool hoverName_ = false;
+    RECT chipRect_{}, nextRect_{};  // client: the context row's status chip and next step (empty when not shown)
+    int hoverContext_ = 0;          // 1 chip, 2 next step
+    int ContextAt(POINT client) const;
     int hoverMissing_ = -1;
     std::vector<std::pair<std::wstring, HICON>> icons_;
 
